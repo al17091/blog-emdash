@@ -134,7 +134,30 @@ docker exec lab-infra-workspace-1 gh run list --repo al17091/<repo-name> --limit
 docker exec lab-infra-workspace-1 gh run watch <CD_RUN_ID> --repo al17091/<repo-name> --exit-status
 ```
 
-#### Step 6: Reconcile Local Branches
+#### Step 6: Publish GitHub Release (Canonical Format)
+Always publish or update the GitHub Release corresponding to the new tag. Adhere strictly to the canonical release notes format:
+- **Title**: Strictly formatted as `v<SemVer>` (e.g. `v0.2.0`, never prefixed with project name).
+- **Heading**: Strictly `# What's Changed` (no version suffix in the heading).
+- **Summary**: Concise 1–2 sentence executive overview.
+- **Sections**: Grouped into numbered technical highlights (`## 🚀 Key Highlights & New Features`), container images table (`## 📦 Container Images (GHCR)`), and the comparison link (`## 📋 Full Commit Log (<prev> -> <curr>)` linking to GitHub compare without raw commit dumps).
+
+```bash
+cat << 'EOF' | docker exec -i lab-infra-workspace-1 gh release create vX.Y.Z \
+  --repo al17091/<repo-name> \
+  --title "vX.Y.Z" \
+  --notes-file -
+# What's Changed
+
+[Executive summary]
+
+---
+
+## 🚀 Key Highlights & New Features
+...
+EOF
+```
+
+#### Step 7: Reconcile Local Branches
 ```bash
 git checkout develop
 git pull origin develop
