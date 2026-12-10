@@ -1777,6 +1777,63 @@ Without a central router, every subsystem spams chat webhooks independently with
 
 Self-healing automation without a circuit breaker turns a minor transient error into a **destructive restart storm** (e.g., repeatedly deleting and recreating a replica PVC while a storage node is offline). By pairing `Alert Nexus` incident logging with a hard trip threshold, the cluster handles routine single-fault hiccups automatically while escalating systemic faults cleanly.
 """
+    },
+    "separating-human-1password-and-ai-container-git-signing-keys": {
+        "title": "Separating Human and AI Git Identities: 1Password Signing on Host vs. Scoped Container Agent Keys",
+        "excerpt": "Forwarding a desktop 1Password SSH agent into automated workflows stalls whenever the workstation locks. Here is how separating human hardware-backed signing on the host from a dedicated container SSH key restores reliable, auditable GitOps.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "development"],
+            "tag": ["security", "tools"]
+        },
+        "markdown": """## 1. The Friction: Desktop-Bound SSH Agents vs. Automated Releases
+
+Using `1Password` (or hardware-backed SSH agents) for `git commit -S` and `git push` is great for human operators—every signature requires interactive desktop approval.
+
+However, when an AI coding agent or devcontainer workflow tries to push a verified release tag or merge a PR while the workstation is locked or unattended, forwarded agent sockets fail with:
+
+```text
+sign_and_send_pubkey: signing failed for ED25519 from agent: communication with agent failed
+```
+
+Disabling commit signing (`commit.gpgsign = false`) is the wrong answer—it erases cryptographic provenance. Sharing the human's personal key file unencrypted is equally undesirable.
+
+---
+
+## 2. Two-Identity Architecture: Host Human Key vs. Container AI Key
+
+![Separating Human 1Password Signing and Scoped Container AI Signing Keys](/_emdash/api/media/file/diag-separating-human-1password-and-ai-container-git-signing-keys.png)
+
+The clean solution is **identity separation** between the host and the workspace container:
+
+| Environment | SSH Auth & Signing Key | Control & Audit Trail | Best Used For |
+| :--- | :--- | :--- | :--- |
+| **Host Machine (Human)** | `1Password` SSH agent (`agent.sock`) | Interactive desktop/biometric approval per sign/push | Human-authored commits, final manual reviews |
+| **Workspace Container (AI)** | Dedicated `~/.ssh/id_ed25519_ai_agent` (`IdentityAgent none`) | Isolated in container volume, registered in `allowed_signers` + GitHub | Automated `develop` pushes, PR merges, release tagging |
+
+### 2.1 Container Isolation Configuration
+Inside the workspace container, `GIT_CONFIG_GLOBAL` points to a dedicated `gitconfig` with `commit.gpgsign = true` and `tag.gpgsign = true` using the container's own SSH signing key, while `~/.ssh/config` sets `IdentityAgent none` so it never blocks on the host's forwarded socket:
+
+```ini
+# Container ~/.ssh/config
+Host github.com
+    HostName github.com
+    User git
+    IdentityFile ~/.ssh/id_ed25519_ai_agent
+    IdentitiesOnly yes
+    IdentityAgent none
+```
+
+And in `allowed_signers`, both the human key and the AI agent key are explicitly listed so `git log --show-signature` verifies and distinguishes every commit.
+
+---
+
+## 3. Key Takeaways
+
+1. **Never weaken signing policy for automation**: Keep `commit.gpgsign = true` and `tag.gpgsign = true` enforced everywhere.
+2. **Give AI agents a distinct, revocable SSH identity**: If a container key ever needs rotation, you revoke one dedicated key without touching human credentials.
+3. **Preserve branch protection**: Even with an authenticated container key, enforce PR-only promotion (`develop -> main` via `--merge`) so automation can never bypass CI gates.
+"""
     }
 }
 

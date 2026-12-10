@@ -1577,6 +1577,183 @@ metadata:
 2. **Avoid the deprecated `latest` strategy**; `newest-build` tracks build timestamps deterministically across pre-release and GA tags.
 3. **Never tag GA (`vX.Y.Z`) on `develop`**—always promote via merge commit (`--merge`) into `main` first.
 """
+    },
+    "heterogeneous-k3s-arm64-amd64-placement-memory-governance": {
+        "title": "Scheduling Heterogeneous k3s Clusters: Guarding Constrained ARM64 Nodes and Governing Memory Across 36 Namespaces",
+        "excerpt": "When a 3.8 GiB microSD ARM64 node joins an x86_64 k3s cluster, unguarded DaemonSets and CNPG pods will crash it. Here is how capability nodeSelectors, soft nodeAffinity, and LimitRange defaults keep mixed-arch clusters stable.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["kubernetes", "tools"]
+        },
+        "markdown": """## 1. The Hidden Cost of Mixed-Architecture Homelab Clusters
+
+Adding a low-power ARM64 single-board computer (`edge-arm64`, 3.8 GiB RAM, microSD storage) to an x86_64 `k3s` cluster looks appealing on paper. In practice, Kubernetes schedules workloads without knowing that one node runs off a microSD card with less than 4 GiB of memory.
+
+Left unguarded, three failure modes appear immediately:
+- **Heavy DaemonSets & eBPF Collectors**: `virt-handler` (KubeVirt) and eBPF auto-instrumentation agents consume precious RAM or fail image/kernel checks on the constrained node.
+- **Database & Scan-Job Landings**: `CloudNativePG` init pods and `Trivy` vulnerability scan jobs land on the ARM64 node and either stall on slow microSD I/O or hit `OOMKilled`.
+- **Hard Hostname Pins Break Failover**: Pinning workloads with `kubernetes.io/hostname: worker-01` protects `edge-arm64`, but prevents pods from failing over to `worker-02` during maintenance.
+
+---
+
+## 2. Capability Guards + Soft Affinity + 36-Namespace LimitRange
+
+![Heterogeneous k3s Scheduling & Memory Governance Architecture](/_emdash/api/media/file/diag-heterogeneous-k3s-arm64-amd64-placement-memory-governance.png)
+
+We replaced ad-hoc hostname pins with a three-layer scheduling and memory governance model:
+
+| Control Layer | Mechanism | Applied To | Operational Effect |
+| :--- | :--- | :--- | :--- |
+| **1. Hard Architecture Guard** | `nodeSelector: { kubernetes.io/arch: amd64 }` | `CNPG` DBs, `KubeVirt` `virt-handler`, `Trivy` `scanJobs`, eBPF `OBI` | Completely isolates `edge-arm64` from heavy x86/DB/scan workloads |
+| **2. Soft Node Preference** | `preferredDuringSchedulingIgnoredDuringExecution` (`weight: 100`) | `Tempo`, `SearXNG`, `Registry`, `CrowdSec`, staging DBs | Keeps steady-state balance while preserving automatic failover |
+| **3. Baseline Memory Caps** | Namespace `LimitRange` defaults + explicit Helm/VM caps | All 36 namespaces + LLM (`4Gi`/`3.5Gi`), `Wazuh` (`2Gi`), `Keycloak` (`1536Mi`) | Prevents runaway containers from pushing `ctrl-01` into swap |
+
+---
+
+## 3. Practical Guardrails for Mixed-Arch Clusters
+
+```yaml
+# Example: Hard arch capability guard + soft node preference
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/arch
+              operator: In
+              values: ["amd64"]
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: ["worker-01"]
+```
+
+### Key Takeaways
+1. **Separate capability (`arch`) from preference (`hostname`)**: Use hard rules for hardware/architecture limits and soft weights for capacity balancing.
+2. **Exclude constrained edge nodes from DaemonSets and scan jobs**: Explicitly configure `nodeAffinity` on `Trivy` `scanJobs` and `KubeVirt` `customizeComponents` so microSD nodes stay lightweight.
+3. **Enforce `LimitRange` everywhere**: Default container requests/limits across all namespaces catch unconfigured sidecars before they cause node-wide memory pressure.
+"""
+    },
+    "stateless-cms-minio-s3-out-of-image-rasterized-media": {
+        "title": "Making an SSR CMS Truly Stateless: Out-of-Image Sharp Rasterization and MinIO S3 Media Delivery",
+        "excerpt": "Bundling article images inside Docker images bloats builds, while local PVCs pin pods to a single node. Here is how we rasterized SVGs out-of-image with Sharp and migrated EmDash to MinIO S3 for zero-PVC stateless deployments.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["development", "infrastructure"],
+            "tag": ["kubernetes", "webdev", "tools"]
+        },
+        "markdown": """## 1. Two Anti-Patterns: Image-Bundled Assets and RWO Media PVCs
+
+When deploying an Astro SSR CMS (`EmDash`), it is tempting to drop diagrams and hero images into `public/images/` or store uploaded media on a `ReadWriteOnce` (`RWO`) PVC mounted at `/data/uploads`.
+
+Both approaches create friction:
+- **Bundling images in `public/`**: Every new article diagram bloats the Git repository and container image layers, coupling content assets to CI/CD image rebuilds.
+- **RWO PVC for uploads**: A single `1Gi` Longhorn `RWO` PVC forces the Deployment to `strategy: Recreate` and pins the pod to storage-capable nodes, blocking multi-replica scaling.
+
+---
+
+## 2. Out-of-Image Rasterization + MinIO S3 Pipeline
+
+![Stateless CMS Out-of-Image Rasterization and MinIO S3 Pipeline](/_emdash/api/media/file/diag-stateless-cms-minio-s3-out-of-image-rasterized-media.png)
+
+### 2.1 Why SVGs Must Be Rasterized for `/_emdash/api/media/file/`
+EmDash's built-in media proxy (`/_emdash/api/media/file/:key`) enforces strict XSS protection: only raster formats (`image/png`, `image/jpeg`, `image/webp`) are served with `Content-Disposition: inline`, whereas `image/svg+xml` is forced to `Content-Disposition: attachment` with a `sandbox` CSP.
+
+To keep crisp vector diagrams *without* baking them into the container image:
+1. Generate architecture SVGs and `1280x800` thumbnail covers inside a gitignored/dockerignored `uploads/svg-staging/` directory.
+2. Rasterize them at `144 DPI` (`~1920px` wide) using **Sharp** (`node scripts/rasterize_media.mjs`) into `uploads/generated/` with deterministic ULID-style keys and SHA-256 hashes.
+3. Sync the rasterized PNG/JPG files directly to **MinIO S3** (`s3://emdash-media`) and upsert metadata rows into PostgreSQL `media`.
+
+### 2.2 Switching EmDash to `s3()` + `persistence.enabled: false`
+In `astro.config.mjs`, selecting `s3()` at runtime via `EMDASH_STORAGE=s3` (backed by `@aws-sdk/client-s3` and `S3_ENDPOINT` / `S3_BUCKET` env vars) removes `/data` volume mounts completely:
+
+```js
+const storageEngine = (process.env['EMDASH_STORAGE'] ?? "local").toLowerCase();
+const emdashStorage =
+  storageEngine === "s3"
+    ? s3()
+    : local({ directory: "./uploads", baseUrl: "/_emdash/api/media/file" });
+```
+
+And in `src/middleware.ts`, exempting `/_emdash/api/media/file/` from `Cache-Control: private, no-store` allows CloudFront and browsers to respect `public, max-age=31536000, immutable`.
+
+---
+
+## 3. Operational Results
+
+1. **Zero Image Assets in Container Image**: `dist/client/` and `public/` contain zero article images or diagrams.
+2. **True Stateless Pods**: With `persistence.enabled: false` and `node.longhorn.io/manage` removed, the web Deployment schedules freely and supports rolling updates.
+3. **Immutable Edge Caching**: All thumbnails and diagrams serve `200 OK` with `Content-Disposition: inline` and `max-age=31536000, immutable` across both internal and CDN endpoints.
+"""
+    },
+    "cnpg-barman-cloud-plugin-migration-sequential-backups": {
+        "title": "Zero-Downtime CloudNativePG Migration to Barman Cloud Plugin v0.16.0 with Sequential Backups",
+        "excerpt": "CloudNativePG deprecated in-tree barmanObjectStore in favor of the Barman Cloud Plugin. Here is how we migrated 11 PostgreSQL clusters without downtime and prevented backup I/O storms with a sequential CronJob orchestrator.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["backup", "kubernetes"]
+        },
+        "markdown": """## 1. Moving Off Deprecated `barmanObjectStore`
+
+CloudNativePG (`CNPG`) deprecated its built-in `.spec.backup.barmanObjectStore` configuration in favor of the external **Barman Cloud Plugin** (`plugin-barman-cloud`, configured via `ObjectStore` CRDs).
+
+When managing 11 separate PostgreSQL clusters (staging and production databases across auth, blog, PKI, CTI, and observability apps), migrating requires two guarantees:
+1. **Zero Database Downtime**: Existing primaries must stay `Cluster in healthy state` while switching WAL archiving and scheduled backups to the plugin.
+2. **No Concurrent Backup I/O Storms**: Firing 11 base backups simultaneously on a homelab cluster saturates storage IOPS and WAN/S3 bandwidth.
+
+---
+
+## 2. Barman Cloud Plugin `v0.16.0` + Sequential Orchestrator
+
+![CNPG Barman Cloud Plugin v0.16.0 Migration and Sequential Backup Flow](/_emdash/api/media/file/diag-cnpg-barman-cloud-plugin-migration-sequential-backups.png)
+
+### 2.1 `ObjectStore` CRD per Namespace
+After deploying `plugin-barman-cloud:v0.16.0` into `cnpg-system` (guarded with `kubernetes.io/arch: amd64`), each database namespace defines an `ObjectStore` pointing to MinIO:
+
+```yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: minio-store
+spec:
+  configuration:
+    destinationPath: "s3://cnpg-backup/app-prod/"
+    endpointURL: "http://minio.minio.svc.cluster.local:9000"
+    s3Credentials:
+      accessKeyId:
+        name: cnpg-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: cnpg-backup-secret
+        key: SECRET_ACCESS_KEY
+```
+
+The `Cluster` spec then swaps `barmanObjectStore` for `.spec.plugins`:
+
+```yaml
+plugins:
+  - name: barman-cloud.cloudnative-pg.io
+    isWALArchiver: true
+    parameters:
+      barmanObjectName: minio-store
+```
+
+### 2.2 `Concurrency: 1` Sequential Backup CronJob
+For weekly full base backups, a single orchestrator CronJob iterates through all 11 clusters **one at a time**, creating a `Backup` CR with `spec.method: plugin` and waiting for `phase == completed` before starting the next cluster.
+
+---
+
+## 3. Key Takeaways
+
+1. **Validate end-to-end on one staging cluster first**: Confirm a `method: plugin` `Backup` CR reaches `completed` and WAL segments appear in MinIO before rolling across all 11 clusters.
+2. **Guard plugin controllers with `arch: amd64`**: Prevent sidecar or plugin pods from landing on constrained ARM64 nodes during rollouts.
+3. **Keep `Concurrency: 1` for base backups**: Continuous WAL archiving handles daily RPO, while sequential weekly base backups protect cluster I/O stability.
+"""
     }
 }
 

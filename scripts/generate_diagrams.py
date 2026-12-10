@@ -842,6 +842,104 @@ def build_all():
         footer="Result: Routine single-fault recovery is automated while systemic loops halt safely"
     )
 
+    files["heterogeneous-k3s-arm64-amd64-placement-memory-governance.svg"] = flow_diagram(
+        "Mixed-Arch k3s Scheduling & 36-Namespace Memory Governance",
+        "Protecting constrained ARM64 nodes with capability guards while keeping amd64 failover flexible",
+        [
+            {"title": "1. Arch Guard", "badge": "HARD", "color": C_AMBER, "arrow_label": "amd64", "lines": [
+                "• nodeSelector: arch=amd64",
+                "• Blocks CNPG & Trivy jobs",
+                "• Blocks OBI & virt-handler",
+                "• Protects 3.8Gi edge-arm64",
+            ]},
+            {"title": "2. Soft Affinity", "badge": "SOFT", "color": C_CYAN, "arrow_label": "w=100", "lines": [
+                "• preferred hostname weight",
+                "• Balances worker-01 / 02",
+                "• Allows drain failover",
+                "• Zero stuck Pending pods",
+            ]},
+            {"title": "3. Memory Caps", "badge": "36 NS", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• LimitRange in 36 NS",
+                "• LLM / Wazuh / Tempo caps",
+                "• Swappiness=1 (0B swap)",
+                "• Stable ctrl-01 headroom",
+            ]},
+        ],
+        footer="Result: Heterogeneous hardware coexists without OOM storms or single-node pinning"
+    )
+
+    files["stateless-cms-minio-s3-out-of-image-rasterized-media.svg"] = flow_diagram(
+        "Stateless CMS Pipeline: Out-of-Image Sharp Rasterization + MinIO S3",
+        "Eliminating image-bundled containers and RWO PVCs via build-outside rasterization and S3",
+        [
+            {"title": "1. SVG Stage", "badge": "HOST", "color": C_INDIGO, "arrow_label": "Sharp", "lines": [
+                "• Diagrams & 1280x800 cards",
+                "• Stored in ignored uploads/",
+                "• Zero files in public/",
+                "• Zero bloat in Docker img",
+            ]},
+            {"title": "2. Rasterize", "badge": "PNG", "color": C_CYAN, "arrow_label": "S3", "lines": [
+                "• 144 DPI PNG + 88% JPEG",
+                "• Avoids SVG attachment CSP",
+                "• Deterministic ULID keys",
+                "• SHA-256 content hashes",
+            ]},
+            {"title": "3. Stateless", "badge": "MINIO", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Synced to s3://emdash",
+                "• persistence.enabled=false",
+                "• Inline + immutable CDN",
+                "• RollingUpdate enabled",
+            ]},
+        ],
+        footer="Result: Clean container images, zero RWO PVCs, and instant immutable edge caching"
+    )
+
+    files["separating-human-1password-and-ai-container-git-signing-keys.svg"] = compare_diagram(
+        "Two-Identity Git Signing: Host 1Password vs. Container AI Key",
+        "Maintaining strict cryptographic commit/tag provenance without stalling on desktop lock prompts",
+        {"title": "Host Machine (Human)", "badge": "1PASSWORD", "color": C_CYAN, "lines": [
+            "• Desktop 1Password SSH agent",
+            "• Interactive biometric approval",
+            "• Used for manual human work",
+            "• Stalls if workstation locked",
+            "• Registered in allowed_signers",
+        ]},
+        {"title": "Workspace Container (AI)", "badge": "SCOPED KEY", "color": C_GREEN, "lines": [
+            "• Dedicated id_ed25519_ai_agent",
+            "• IdentityAgent none (no stall)",
+            "• commit.gpgsign & tag.gpgsign",
+            "• Scoped, independently revocable",
+            "• PR-gated main branch rules",
+        ]},
+        footer="Outcome: 100% signed commits & tags with clear human vs. AI audit attribution"
+    )
+
+    files["cnpg-barman-cloud-plugin-migration-sequential-backups.svg"] = flow_diagram(
+        "CNPG Barman Cloud Plugin v0.16.0 & Sequential Backup Flow",
+        "Zero-downtime migration from deprecated barmanObjectStore across 11 PostgreSQL clusters",
+        [
+            {"title": "1. Plugin", "badge": "v0.16", "color": C_INDIGO, "arrow_label": "CRD", "lines": [
+                "• plugin-barman-cloud",
+                "• Guarded with arch=amd64",
+                "• ObjectStore per namespace",
+                "• Replaces barmanObjectStore",
+            ]},
+            {"title": "2. WAL Stream", "badge": "PITR", "color": C_CYAN, "arrow_label": "Weekly", "lines": [
+                "• Continuous WAL to MinIO",
+                "• Zero DB restart needed",
+                "• All 11 clusters healthy",
+                "• Minute-level recovery",
+            ]},
+            {"title": "3. Sequential", "badge": "C=1", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Single CronJob queue",
+                "• Backup CR method: plugin",
+                "• Waits for each completion",
+                "• Zero I/O backup storms",
+            ]},
+        ],
+        footer="Result: All 11 CNPG clusters backed up via Barman Plugin without I/O contention"
+    )
+
     thumbs = {
         "traefik-v3-coraza-wasm-segv-troubleshooting": thumbnail_svg(
             "Security / WAF",
@@ -1010,6 +1108,34 @@ def build_all():
             "Normalizing alerts to Notion with circuit-broken recovery",
             ["alert-nexus", "notion", "secops"],
             C_INDIGO, "pulse"
+        ),
+        "heterogeneous-k3s-arm64-amd64-placement-memory-governance": thumbnail_svg(
+            "Kubernetes / Governance",
+            ["Mixed-Arch k3s", "Placement & Memory", "Governance"],
+            "Guarding constrained ARM64 nodes across 36 namespaces",
+            ["k3s", "arm64", "limitrange"],
+            C_CYAN, "mesh"
+        ),
+        "stateless-cms-minio-s3-out-of-image-rasterized-media": thumbnail_svg(
+            "Platform / Storage",
+            ["Stateless SSR CMS", "with Out-of-Image", "MinIO S3 Media"],
+            "Sharp SVG rasterization and zero-PVC Kubernetes rollout",
+            ["emdash", "minio-s3", "stateless"],
+            C_GREEN, "stack"
+        ),
+        "separating-human-1password-and-ai-container-git-signing-keys": thumbnail_svg(
+            "Security / DevOps",
+            ["Human 1Password vs.", "Scoped AI Container", "Git Signing Keys"],
+            "Keeping cryptographic provenance without blocking automation",
+            ["ssh-signing", "gitops", "security"],
+            C_AMBER, "shield"
+        ),
+        "cnpg-barman-cloud-plugin-migration-sequential-backups": thumbnail_svg(
+            "Data / PostgreSQL",
+            ["CNPG Barman Cloud", "Plugin v0.16.0 &", "Sequential Backups"],
+            "Zero-downtime migration across 11 clusters without I/O storms",
+            ["cnpg", "barman-plugin", "backup"],
+            C_CYAN, "stack"
         ),
     }
 

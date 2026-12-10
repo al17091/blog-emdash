@@ -1471,6 +1471,145 @@
             }
           }
         }
+      },
+      {
+        "id": "posts:heterogeneous-k3s-arm64-amd64-placement-memory-governance",
+        "slug": "heterogeneous-k3s-arm64-amd64-placement-memory-governance",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "infrastructure"
+          ],
+          "tag": [
+            "kubernetes",
+            "tools"
+          ]
+        },
+        "data": {
+          "title": "Scheduling Heterogeneous k3s Clusters: Guarding Constrained ARM64 Nodes and Governing Memory Across 36 Namespaces",
+          "excerpt": "When a 3.8 GiB microSD ARM64 node joins an x86_64 k3s cluster, unguarded DaemonSets and CNPG pods will crash it. Here is how capability nodeSelectors, soft nodeAffinity, and LimitRange defaults keep mixed-arch clusters stable.",
+          "content": "## 1. The Hidden Cost of Mixed-Architecture Homelab Clusters\n\nAdding a low-power ARM64 single-board computer (`edge-arm64`, 3.8 GiB RAM, microSD storage) to an x86_64 `k3s` cluster looks appealing on paper. In practice, Kubernetes schedules workloads without knowing that one node runs off a microSD card with less than 4 GiB of memory.\n\nLeft unguarded, three failure modes appear immediately:\n- **Heavy DaemonSets & eBPF Collectors**: `virt-handler` (KubeVirt) and eBPF auto-instrumentation agents consume precious RAM or fail image/kernel checks on the constrained node.\n- **Database & Scan-Job Landings**: `CloudNativePG` init pods and `Trivy` vulnerability scan jobs land on the ARM64 node and either stall on slow microSD I/O or hit `OOMKilled`.\n- **Hard Hostname Pins Break Failover**: Pinning workloads with `kubernetes.io/hostname: worker-01` protects `edge-arm64`, but prevents pods from failing over to `worker-02` during maintenance.\n\n---\n\n## 2. Capability Guards + Soft Affinity + 36-Namespace LimitRange\n\n![Heterogeneous k3s Scheduling & Memory Governance Architecture](/_emdash/api/media/file/diag-heterogeneous-k3s-arm64-amd64-placement-memory-governance.png)\n\nWe replaced ad-hoc hostname pins with a three-layer scheduling and memory governance model:\n\n| Control Layer | Mechanism | Applied To | Operational Effect |\n| :--- | :--- | :--- | :--- |\n| **1. Hard Architecture Guard** | `nodeSelector: { kubernetes.io/arch: amd64 }` | `CNPG` DBs, `KubeVirt` `virt-handler`, `Trivy` `scanJobs`, eBPF `OBI` | Completely isolates `edge-arm64` from heavy x86/DB/scan workloads |\n| **2. Soft Node Preference** | `preferredDuringSchedulingIgnoredDuringExecution` (`weight: 100`) | `Tempo`, `SearXNG`, `Registry`, `CrowdSec`, staging DBs | Keeps steady-state balance while preserving automatic failover |\n| **3. Baseline Memory Caps** | Namespace `LimitRange` defaults + explicit Helm/VM caps | All 36 namespaces + LLM (`4Gi`/`3.5Gi`), `Wazuh` (`2Gi`), `Keycloak` (`1536Mi`) | Prevents runaway containers from pushing `ctrl-01` into swap |\n\n---\n\n## 3. Practical Guardrails for Mixed-Arch Clusters\n\n```yaml\n# Example: Hard arch capability guard + soft node preference\naffinity:\n  nodeAffinity:\n    requiredDuringSchedulingIgnoredDuringExecution:\n      nodeSelectorTerms:\n        - matchExpressions:\n            - key: kubernetes.io/arch\n              operator: In\n              values: [\"amd64\"]\n    preferredDuringSchedulingIgnoredDuringExecution:\n      - weight: 100\n        preference:\n          matchExpressions:\n            - key: kubernetes.io/hostname\n              operator: In\n              values: [\"worker-01\"]\n```\n\n### Key Takeaways\n1. **Separate capability (`arch`) from preference (`hostname`)**: Use hard rules for hardware/architecture limits and soft weights for capacity balancing.\n2. **Exclude constrained edge nodes from DaemonSets and scan jobs**: Explicitly configure `nodeAffinity` on `Trivy` `scanJobs` and `KubeVirt` `customizeComponents` so microSD nodes stay lightweight.\n3. **Enforce `LimitRange` everywhere**: Default container requests/limits across all namespaces catch unconfigured sidecars before they cause node-wide memory pressure.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGZK2TM02JEK0T40SC690Z3",
+            "alt": "Scheduling Heterogeneous k3s Clusters: Guarding Constrained ARM64 Nodes and Governing Memory Across 36 Namespaces",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-heterogeneous-k3s-arm64-amd64-placement-memory-governance.png",
+            "meta": {
+              "storageKey": "thumb-heterogeneous-k3s-arm64-amd64-placement-memory-governance.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:stateless-cms-minio-s3-out-of-image-rasterized-media",
+        "slug": "stateless-cms-minio-s3-out-of-image-rasterized-media",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "development",
+            "infrastructure"
+          ],
+          "tag": [
+            "kubernetes",
+            "webdev",
+            "tools"
+          ]
+        },
+        "data": {
+          "title": "Making an SSR CMS Truly Stateless: Out-of-Image Sharp Rasterization and MinIO S3 Media Delivery",
+          "excerpt": "Bundling article images inside Docker images bloats builds, while local PVCs pin pods to a single node. Here is how we rasterized SVGs out-of-image with Sharp and migrated EmDash to MinIO S3 for zero-PVC stateless deployments.",
+          "content": "## 1. Two Anti-Patterns: Image-Bundled Assets and RWO Media PVCs\n\nWhen deploying an Astro SSR CMS (`EmDash`), it is tempting to drop diagrams and hero images into `public/images/` or store uploaded media on a `ReadWriteOnce` (`RWO`) PVC mounted at `/data/uploads`.\n\nBoth approaches create friction:\n- **Bundling images in `public/`**: Every new article diagram bloats the Git repository and container image layers, coupling content assets to CI/CD image rebuilds.\n- **RWO PVC for uploads**: A single `1Gi` Longhorn `RWO` PVC forces the Deployment to `strategy: Recreate` and pins the pod to storage-capable nodes, blocking multi-replica scaling.\n\n---\n\n## 2. Out-of-Image Rasterization + MinIO S3 Pipeline\n\n![Stateless CMS Out-of-Image Rasterization and MinIO S3 Pipeline](/_emdash/api/media/file/diag-stateless-cms-minio-s3-out-of-image-rasterized-media.png)\n\n### 2.1 Why SVGs Must Be Rasterized for `/_emdash/api/media/file/`\nEmDash's built-in media proxy (`/_emdash/api/media/file/:key`) enforces strict XSS protection: only raster formats (`image/png`, `image/jpeg`, `image/webp`) are served with `Content-Disposition: inline`, whereas `image/svg+xml` is forced to `Content-Disposition: attachment` with a `sandbox` CSP.\n\nTo keep crisp vector diagrams *without* baking them into the container image:\n1. Generate architecture SVGs and `1280x800` thumbnail covers inside a gitignored/dockerignored `uploads/svg-staging/` directory.\n2. Rasterize them at `144 DPI` (`~1920px` wide) using **Sharp** (`node scripts/rasterize_media.mjs`) into `uploads/generated/` with deterministic ULID-style keys and SHA-256 hashes.\n3. Sync the rasterized PNG/JPG files directly to **MinIO S3** (`s3://emdash-media`) and upsert metadata rows into PostgreSQL `media`.\n\n### 2.2 Switching EmDash to `s3()` + `persistence.enabled: false`\nIn `astro.config.mjs`, selecting `s3()` at runtime via `EMDASH_STORAGE=s3` (backed by `@aws-sdk/client-s3` and `S3_ENDPOINT` / `S3_BUCKET` env vars) removes `/data` volume mounts completely:\n\n```js\nconst storageEngine = (process.env['EMDASH_STORAGE'] ?? \"local\").toLowerCase();\nconst emdashStorage =\n  storageEngine === \"s3\"\n    ? s3()\n    : local({ directory: \"./uploads\", baseUrl: \"/_emdash/api/media/file\" });\n```\n\nAnd in `src/middleware.ts`, exempting `/_emdash/api/media/file/` from `Cache-Control: private, no-store` allows CloudFront and browsers to respect `public, max-age=31536000, immutable`.\n\n---\n\n## 3. Operational Results\n\n1. **Zero Image Assets in Container Image**: `dist/client/` and `public/` contain zero article images or diagrams.\n2. **True Stateless Pods**: With `persistence.enabled: false` and `node.longhorn.io/manage` removed, the web Deployment schedules freely and supports rolling updates.\n3. **Immutable Edge Caching**: All thumbnails and diagrams serve `200 OK` with `Content-Disposition: inline` and `max-age=31536000, immutable` across both internal and CDN endpoints.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGDHK35X9A2RKCQTRDD1CEH",
+            "alt": "Making an SSR CMS Truly Stateless: Out-of-Image Sharp Rasterization and MinIO S3 Media Delivery",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-stateless-cms-minio-s3-out-of-image-rasterized-media.png",
+            "meta": {
+              "storageKey": "thumb-stateless-cms-minio-s3-out-of-image-rasterized-media.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:cnpg-barman-cloud-plugin-migration-sequential-backups",
+        "slug": "cnpg-barman-cloud-plugin-migration-sequential-backups",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "infrastructure"
+          ],
+          "tag": [
+            "backup",
+            "kubernetes"
+          ]
+        },
+        "data": {
+          "title": "Zero-Downtime CloudNativePG Migration to Barman Cloud Plugin v0.16.0 with Sequential Backups",
+          "excerpt": "CloudNativePG deprecated in-tree barmanObjectStore in favor of the Barman Cloud Plugin. Here is how we migrated 11 PostgreSQL clusters without downtime and prevented backup I/O storms with a sequential CronJob orchestrator.",
+          "content": "## 1. Moving Off Deprecated `barmanObjectStore`\n\nCloudNativePG (`CNPG`) deprecated its built-in `.spec.backup.barmanObjectStore` configuration in favor of the external **Barman Cloud Plugin** (`plugin-barman-cloud`, configured via `ObjectStore` CRDs).\n\nWhen managing 11 separate PostgreSQL clusters (staging and production databases across auth, blog, PKI, CTI, and observability apps), migrating requires two guarantees:\n1. **Zero Database Downtime**: Existing primaries must stay `Cluster in healthy state` while switching WAL archiving and scheduled backups to the plugin.\n2. **No Concurrent Backup I/O Storms**: Firing 11 base backups simultaneously on a homelab cluster saturates storage IOPS and WAN/S3 bandwidth.\n\n---\n\n## 2. Barman Cloud Plugin `v0.16.0` + Sequential Orchestrator\n\n![CNPG Barman Cloud Plugin v0.16.0 Migration and Sequential Backup Flow](/_emdash/api/media/file/diag-cnpg-barman-cloud-plugin-migration-sequential-backups.png)\n\n### 2.1 `ObjectStore` CRD per Namespace\nAfter deploying `plugin-barman-cloud:v0.16.0` into `cnpg-system` (guarded with `kubernetes.io/arch: amd64`), each database namespace defines an `ObjectStore` pointing to MinIO:\n\n```yaml\napiVersion: barmancloud.cnpg.io/v1\nkind: ObjectStore\nmetadata:\n  name: minio-store\nspec:\n  configuration:\n    destinationPath: \"s3://cnpg-backup/app-prod/\"\n    endpointURL: \"http://minio.minio.svc.cluster.local:9000\"\n    s3Credentials:\n      accessKeyId:\n        name: cnpg-backup-secret\n        key: ACCESS_KEY_ID\n      secretAccessKey:\n        name: cnpg-backup-secret\n        key: SECRET_ACCESS_KEY\n```\n\nThe `Cluster` spec then swaps `barmanObjectStore` for `.spec.plugins`:\n\n```yaml\nplugins:\n  - name: barman-cloud.cloudnative-pg.io\n    isWALArchiver: true\n    parameters:\n      barmanObjectName: minio-store\n```\n\n### 2.2 `Concurrency: 1` Sequential Backup CronJob\nFor weekly full base backups, a single orchestrator CronJob iterates through all 11 clusters **one at a time**, creating a `Backup` CR with `spec.method: plugin` and waiting for `phase == completed` before starting the next cluster.\n\n---\n\n## 3. Key Takeaways\n\n1. **Validate end-to-end on one staging cluster first**: Confirm a `method: plugin` `Backup` CR reaches `completed` and WAL segments appear in MinIO before rolling across all 11 clusters.\n2. **Guard plugin controllers with `arch: amd64`**: Prevent sidecar or plugin pods from landing on constrained ARM64 nodes during rollouts.\n3. **Keep `Concurrency: 1` for base backups**: Continuous WAL archiving handles daily RPO, while sequential weekly base backups protect cluster I/O stability.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGDT0WQAPEJFRKXSGQ9T77R",
+            "alt": "Zero-Downtime CloudNativePG Migration to Barman Cloud Plugin v0.16.0 with Sequential Backups",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-cnpg-barman-cloud-plugin-migration-sequential-backups.png",
+            "meta": {
+              "storageKey": "thumb-cnpg-barman-cloud-plugin-migration-sequential-backups.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:separating-human-1password-and-ai-container-git-signing-keys",
+        "slug": "separating-human-1password-and-ai-container-git-signing-keys",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "security",
+            "development"
+          ],
+          "tag": [
+            "security",
+            "tools"
+          ]
+        },
+        "data": {
+          "title": "Separating Human and AI Git Identities: 1Password Signing on Host vs. Scoped Container Agent Keys",
+          "excerpt": "Forwarding a desktop 1Password SSH agent into automated workflows stalls whenever the workstation locks. Here is how separating human hardware-backed signing on the host from a dedicated container SSH key restores reliable, auditable GitOps.",
+          "content": "## 1. The Friction: Desktop-Bound SSH Agents vs. Automated Releases\n\nUsing `1Password` (or hardware-backed SSH agents) for `git commit -S` and `git push` is great for human operators—every signature requires interactive desktop approval.\n\nHowever, when an AI coding agent or devcontainer workflow tries to push a verified release tag or merge a PR while the workstation is locked or unattended, forwarded agent sockets fail with:\n\n```text\nsign_and_send_pubkey: signing failed for ED25519 from agent: communication with agent failed\n```\n\nDisabling commit signing (`commit.gpgsign = false`) is the wrong answer—it erases cryptographic provenance. Sharing the human's personal key file unencrypted is equally undesirable.\n\n---\n\n## 2. Two-Identity Architecture: Host Human Key vs. Container AI Key\n\n![Separating Human 1Password Signing and Scoped Container AI Signing Keys](/_emdash/api/media/file/diag-separating-human-1password-and-ai-container-git-signing-keys.png)\n\nThe clean solution is **identity separation** between the host and the workspace container:\n\n| Environment | SSH Auth & Signing Key | Control & Audit Trail | Best Used For |\n| :--- | :--- | :--- | :--- |\n| **Host Machine (Human)** | `1Password` SSH agent (`agent.sock`) | Interactive desktop/biometric approval per sign/push | Human-authored commits, final manual reviews |\n| **Workspace Container (AI)** | Dedicated `~/.ssh/id_ed25519_ai_agent` (`IdentityAgent none`) | Isolated in container volume, registered in `allowed_signers` + GitHub | Automated `develop` pushes, PR merges, release tagging |\n\n### 2.1 Container Isolation Configuration\nInside the workspace container, `GIT_CONFIG_GLOBAL` points to a dedicated `gitconfig` with `commit.gpgsign = true` and `tag.gpgsign = true` using the container's own SSH signing key, while `~/.ssh/config` sets `IdentityAgent none` so it never blocks on the host's forwarded socket:\n\n```ini\n# Container ~/.ssh/config\nHost github.com\n    HostName github.com\n    User git\n    IdentityFile ~/.ssh/id_ed25519_ai_agent\n    IdentitiesOnly yes\n    IdentityAgent none\n```\n\nAnd in `allowed_signers`, both the human key and the AI agent key are explicitly listed so `git log --show-signature` verifies and distinguishes every commit.\n\n---\n\n## 3. Key Takeaways\n\n1. **Never weaken signing policy for automation**: Keep `commit.gpgsign = true` and `tag.gpgsign = true` enforced everywhere.\n2. **Give AI agents a distinct, revocable SSH identity**: If a container key ever needs rotation, you revoke one dedicated key without touching human credentials.\n3. **Preserve branch protection**: Even with an authenticated container key, enforce PR-only promotion (`develop -> main` via `--merge`) so automation can never bypass CI gates.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENG8JGDE7EQ7X91B53M8VVE6",
+            "alt": "Separating Human and AI Git Identities: 1Password Signing on Host vs. Scoped Container Agent Keys",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-separating-human-1password-and-ai-container-git-signing-keys.png",
+            "meta": {
+              "storageKey": "thumb-separating-human-1password-and-ai-container-git-signing-keys.png"
+            }
+          }
+        }
       }
     ]
   }
