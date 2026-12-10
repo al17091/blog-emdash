@@ -3,27 +3,28 @@ set -eu
 
 DATA_DIR="${EMDASH_DATA_DIR:-/data}"
 DB_ENGINE="${EMDASH_DB:-sqlite}"
+STORAGE_ENGINE="${EMDASH_STORAGE:-local}"
 
-mkdir -p "$DATA_DIR"
-mkdir -p "$DATA_DIR/uploads"
-
-# EmDash config is currently relative to /app:
-# - SQLite: ./data.db (optional)
-# - Uploads: ./uploads
-#
-# Keep those paths stable while persisting data on a mounted volume.
 case "$DB_ENGINE" in
   postgres|pg)
     ;;
   *)
+    mkdir -p "$DATA_DIR"
     if [ ! -e "/app/data.db" ]; then
       ln -s "$DATA_DIR/data.db" "/app/data.db"
     fi
     ;;
 esac
 
-if [ ! -e "/app/uploads" ]; then
-  ln -s "$DATA_DIR/uploads" "/app/uploads"
-fi
+case "$STORAGE_ENGINE" in
+  s3)
+    ;;
+  *)
+    mkdir -p "$DATA_DIR/uploads"
+    if [ ! -e "/app/uploads" ]; then
+      ln -s "$DATA_DIR/uploads" "/app/uploads"
+    fi
+    ;;
+esac
 
 exec "$@"

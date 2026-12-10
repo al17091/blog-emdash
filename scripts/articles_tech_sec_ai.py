@@ -34,6 +34,8 @@ To protect our production environment, we designed and implemented a **Multi-Tie
 
 ---
 
+![Multi-Tier Defense: Coraza WAF, CrowdSec & Wazuh Architecture Diagram](/_emdash/api/media/file/diag-defense-in-depth-waf-ips-architecture.png)
+
 ## 2. Layer 1: Coraza Web Application Firewall (WASM in Traefik)
 
 Coraza is an open-source, enterprise-grade WAF written in Go that supports SecLang / ModSecurity specifications. By compiling Coraza to WebAssembly (WASM) and loading it directly into Traefik v3 via Wazero, we achieve in-process request inspection without adding extra network hops.
@@ -56,7 +58,7 @@ spec:
         - "SecRequestBodyAccess On"
         - "SecRequestBodyLimit 10485760" # 10MB
         # Custom exclusion for EmDash GraphQL/REST API uploads
-        - "SecRule REQUEST_URI \"@beginsWith /_emdash/api\" \"id:1001,phase:1,pass,nolog,ctl:ruleRemoveById=942100\""
+        - "SecRule REQUEST_URI "@beginsWith /_emdash/api" "id:1001,phase:1,pass,nolog,ctl:ruleRemoveById=942100""
 ```
 
 ### Benchmarking Latency Overhead
@@ -146,6 +148,8 @@ Because Traefik handles all incoming cluster traffic, this crash severed access 
 
 ---
 
+![Fixing Coraza WAF SEGV Crash-Loops in Traefik v3 Architecture Diagram](/_emdash/api/media/file/diag-traefik-v3-coraza-wasm-segv-troubleshooting.png)
+
 ## 2. Forensic Core Dump Analysis
 
 We enabled core dumps on the host node (`sysctl -w kernel.core_pattern=/tmp/core-%e.%p.%t`) and extracted the core file for inspection using GNU Debugger (GDB):
@@ -176,9 +180,7 @@ In Coraza v0.5.0-beta.1:
 We reproduced the crash instantly using a crafted curl command sending a multipart request with boundary fragmentation:
 
 ```bash
-curl -X POST https://blog-stg.example.internal/_emdash/api/media \
-  -H "Content-Type: multipart/form-data; boundary=---------------------------974767299852498929531610575" \
-  --data-binary @corrupted_boundary_payload.bin
+curl -X POST https://blog-stg.example.internal/_emdash/api/media   -H "Content-Type: multipart/form-data; boundary=---------------------------974767299852498929531610575"   --data-binary @corrupted_boundary_payload.bin
 ```
 Traefik crashed immediately with SIGSEGV.
 
@@ -198,7 +200,7 @@ spec:
         - "SecRequestBodyLimit 15728640" # 15MB
         - "SecRequestBodyNoFilesLimit 131072" # 128KB
         # Disable inspection on binary upload endpoints to bypass buggy boundary parser
-        - "SecRule REQUEST_URI \"@rx ^/_emdash/api/(media|upload)\" \"id:99001,phase:1,nolog,pass,ctl:requestBodyAccess=Off\""
+        - "SecRule REQUEST_URI "@rx ^/_emdash/api/(media|upload)" "id:99001,phase:1,nolog,pass,ctl:requestBodyAccess=Off""
 ```
 
 ### Permanent Solution: Upgrade to Patched Coraza WASM Binary
@@ -226,7 +228,7 @@ Running untrusted or beta WebAssembly plugins inside the primary ingress proxy p
     "k8s-audit-wazuh-json-decoder-order-size": {
         "title": "Ingesting Kubernetes Audit Logs into Wazuh SIEM",
         "excerpt": "Ingesting Kubernetes audit logs into Wazuh SIEM: fixing 64KB event truncation, sibling JSON decoder precedence, and custom privilege escalation alerts.",
-        "markdown": r"""## 1. The Critical Role of Kubernetes Audit Logs
+        "markdown": """## 1. The Critical Role of Kubernetes Audit Logs
 
 Kubernetes API audit logs record every single interaction with the cluster: pod executions, secret reads, RBAC cluster role bindings, and workload deployments. For any security operations center (SOC), streaming these audit logs into a SIEM like Wazuh is mandatory for compliance and threat detection.
 
@@ -239,6 +241,8 @@ We configured the k3s API server with an audit policy webhook that streamed even
 However, after enabling the stream, our SOC dashboards reported that **over 70% of Kubernetes audit events were completely missing**, and Wazuh logs were flooded with decoder errors.
 
 ---
+
+![Ingesting Kubernetes Audit Logs into Wazuh SIEM Architecture Diagram](/_emdash/api/media/file/diag-k8s-audit-wazuh-json-decoder-order-size.png)
 
 ## 2. Bug 1: The 64KB Event Truncation Barrier
 
@@ -281,7 +285,7 @@ Wazuh decoders are evaluated hierarchically. If a generic `json` decoder is defi
 ```xml
 <!-- THE BROKEN SIBLING DECODER: CAUSES CONFLICTS -->
 <decoder name="k8s-audit">
-  <prematch>^{\s*"kind":\s*"Event",\s*"apiVersion":\s*"audit.k8s.io</prematch>
+  <prematch>^{\\s*"kind":\\s*"Event",\\s*"apiVersion":\\s*"audit.k8s.io</prematch>
 </decoder>
 ```
 Because the pre-match regex had minor whitespace variance, the default `json` decoder matched first, stripping all custom field extractions!
@@ -296,7 +300,7 @@ Because the pre-match regex had minor whitespace variance, the default `json` de
 
 <decoder name="k8s-audit-child">
   <parent>k8s-audit-parent</parent>
-  <regex offset="after_parent">"verb":"(\w+)"</regex>
+  <regex offset="after_parent">"verb":"(\\w+)"</regex>
   <order>k8s_verb</order>
 </decoder>
 ```
@@ -312,7 +316,7 @@ With decoders functioning accurately, we implemented targeted security rules in 
   <!-- Rule 100501: Container Exec into Production Pod -->
   <rule id="100501" level="10">
     <decoded_as>k8s-audit-parent</decoded_as>
-    <field name="requestURI">/exec\?</field>
+    <field name="requestURI">/exec\\?</field>
     <description>Kubernetes: Interactive container exec executed on pod</description>
     <mitre>
       <id>T1059</id>
@@ -362,7 +366,7 @@ Using the `wazuh-logtest` utility, we tested a real 90KB Kubernetes audit payloa
 After deploying Multus CNI to support dual-NIC configurations on our bare-metal cluster, our system log aggregators began lighting up with thousands of critical-sounding errors from `kubelet`:
 
 ```log
-kubelet[2410]: E1018 14:22:01.890123 2410 pod_workers.go:965] "Error syncing pod, skipping" err="NetworkPlugin cni failed to set up pod \"collector-worker-0_default\" network: Multus: [default/collector-worker-0]: error adding pod to network: delegates failed: Multus: failed to get clusterNetwork \"k8s-pod-network\" from cache: delegate not found in cache" pod="default/collector-worker-0"
+kubelet[2410]: E1018 14:22:01.890123 2410 pod_workers.go:965] "Error syncing pod, skipping" err="NetworkPlugin cni failed to set up pod "collector-worker-0_default" network: Multus: [default/collector-worker-0]: error adding pod to network: delegates failed: Multus: failed to get clusterNetwork "k8s-pod-network" from cache: delegate not found in cache" pod="default/collector-worker-0"
 ```
 
 Oddly, despite hundreds of these error lines appearing in the logs every minute, **the pods themselves were running perfectly fine**! A few seconds after the error appeared, the pod would transition to `Running`, both interfaces (`eth0` and `net1`) were properly plumbed, and network traffic flowed without issue.
@@ -370,6 +374,8 @@ Oddly, despite hundreds of these error lines appearing in the logs every minute,
 Was this error benign, or was it a ticking time bomb?
 
 ---
+
+![Fixing Multus CNI Delegate Caching Errors in K8s Architecture Diagram](/_emdash/api/media/file/diag-multus-cni-cached-delegates-cosmetic-error.png)
 
 ## 2. Deep Dive: How Multus CNI Delegate Caching Works
 
@@ -485,6 +491,8 @@ This guide outlines our production deployment of the `notion-mcp-server`, enabli
 
 ---
 
+![Connecting Notion API to Antigravity AI via MCP Architecture Diagram](/_emdash/api/media/file/diag-antigravity-notion-mcp-integration-guide.png)
+
 ## 2. MCP Tool Architecture: Lazy vs Eager Invocations
 
 The Model Context Protocol supports two primary execution modalities:
@@ -596,6 +604,8 @@ To achieve enterprise-grade resilience, we implemented the **3-2-1 Backup Strate
 ```
 
 ---
+
+![Automated PostgreSQL Backups: CloudNativePG & S3 Architecture Diagram](/_emdash/api/media/file/diag-cnpg-minio-s3-gdrive-backup-pipeline.png)
 
 ## 2. CloudNativePG (CNPG) Barman Object Store Configuration
 
@@ -748,7 +758,7 @@ Result: Within 3 minutes and 20 seconds, the new cluster booted, replayed WAL se
     "wazuh-opensearch-attack-reporting-ip-defang": {
         "title": "Automated Threat Reports & IP Defanging in Python",
         "excerpt": "Automating threat intelligence reporting: querying OpenSearch for WAF/IPS blocks, defanging malicious IPs/URLs in Python, and generating reports.",
-        "markdown": r"""## 1. The Challenge of Raw IOC Sharing & Alert Fatigue
+        "markdown": """## 1. The Challenge of Raw IOC Sharing & Alert Fatigue
 
 Modern SIEM systems generate tens of thousands of security alerts daily. When security engineers share incident summaries via Slack, Discord, email, or markdown reports, sharing raw Indicators of Compromise (IOCs)—such as malicious IP addresses (`198.51.100.4`) and phishing URLs—presents severe operational risks:
 - Chat clients and email security filters automatically generate preview cards, triggering accidental HTTP GET requests to attacker-controlled infrastructure.
@@ -758,6 +768,8 @@ Modern SIEM systems generate tens of thousands of security alerts daily. When se
 To solve this, industry best practice mandates **IOC Defanging**: transforming actionable strings into safe, non-clickable representations (e.g., `198[.]51[.]100[.]4`, `hxxps://attacker[.]com`).
 
 ---
+
+![Automated Threat Reports & IP Defanging in Python Architecture Diagram](/_emdash/api/media/file/diag-wazuh-opensearch-attack-reporting-ip-defang.png)
 
 ## 2. Automated Pipeline Architecture
 
@@ -789,13 +801,13 @@ import re
 from typing import str
 
 def defang_ip(ip: str) -> str:
-    \"\"\"
+    \\"\\"\\"
     Converts IPv4 and IPv6 addresses into safe, non-clickable strings.
     Example: 192.0.2.1 -> 192[.]0[.]2[.]1
              2001:db8::1 -> 2001[:]db8[:]::1
-    \"\"\"
+    \\"\\"\\"
     # IPv4 defanging
-    if re.match(r"^(\d{1,3}\.){3}\d{1,3}$", ip):
+    if re.match(r"^(\\d{1,3}\\.){3}\\d{1,3}$", ip):
         return ip.replace(".", "[.]")
     # IPv6 defanging
     if ":" in ip:
@@ -803,12 +815,12 @@ def defang_ip(ip: str) -> str:
     return ip
 
 def defang_url(url: str) -> str:
-    \"\"\"
+    \\"\\"\\"
     Converts URLs to safe defanged strings:
     http:// -> hxxp://
     https:// -> hxxps://
     example.com -> example[.]com
-    \"\"\"
+    \\"\\"\\"
     url = re.sub(r"^http://", "hxxp://", url, flags=re.IGNORECASE)
     url = re.sub(r"^https://", "hxxps://", url, flags=re.IGNORECASE)
     return url.replace(".", "[.]")
@@ -913,6 +925,8 @@ To establish an air-gapped, privacy-preserving research workbench, we deployed a
 ```
 
 ---
+
+![Private OSINT: SearXNG with Tor SOCKS5h Routing Architecture Diagram](/_emdash/api/media/file/diag-searxng-tor-socks5-onion-search-integration.png)
 
 ## 2. The Critical Distinction: SOCKS5 vs SOCKS5h
 
@@ -1094,6 +1108,8 @@ Crucially, **the bug never occurred during local development** (when running `ne
 
 ---
 
+![Fixing Truncated Next.js Streams Behind Traefik Architecture Diagram](/_emdash/api/media/file/diag-reverse-proxy-nextjs-stream-truncation-content-length-bug.png)
+
 ## 2. Phase 1: Investigating Traefik Reverse Proxy Buffering
 
 Our initial suspicion centered on Traefik's reverse proxy buffering and HTTP/2 multiplexing.
@@ -1235,6 +1251,8 @@ To overcome this, we implemented **Zero-Code Distributed Tracing** by combining 
 
 ---
 
+![Zero-Code Tracing: Grafana Tempo & eBPF OBI Architecture Diagram](/_emdash/api/media/file/diag-grafana-tempo-ebpf-obi-distributed-tracing.png)
+
 ## 2. How eBPF Captures Distributed Traces at the Kernel Layer
 
 Extended Berkeley Packet Filter (eBPF) allows sandboxed programs to execute inside the Linux kernel in response to system events.
@@ -1371,6 +1389,8 @@ To achieve acceptable interactive throughput (`>= 20 tokens/sec`) on standard mu
 - **Container Runtime**: Ollama deployed as a lightweight Kubernetes `Deployment` inside namespace `ai`, paired with a **LiteLLM** proxy gateway that provides OpenAI-compatible routing, fallback management, and distributed rate limiting.
 
 ---
+
+![Self-Hosting SLMs on CPU-Only k3s with Qwen2.5 Architecture Diagram](/_emdash/api/media/file/diag-k3s-cpu-slm-deepseek-vs-qwen25-gemini-flash-lite-cost-balance.png)
 
 ## 2. The DeepSeek Dilemma: Why Reasoning Models Fail in CPU Pipelines
 

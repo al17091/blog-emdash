@@ -25,6 +25,8 @@ During a scheduled network re-architecture of our bare-metal Kubernetes (k3s) cl
 
 ---
 
+![Post-Mortem: A 4-Stage Cascading Cluster Failure Architecture Diagram](/_emdash/api/media/file/diag-cascading-failure-network-time-etcd-storage.png)
+
 ## 2. Anatomy of the 4-Stage Cascading Failure
 
 ### Stage 1: The Silent Packet Drop (MTU Blackhole)
@@ -142,6 +144,8 @@ In our hybrid cloud infrastructure, Kubernetes pods require secure outbound acce
 
 ---
 
+![Debugging Cilium eBPF & Tailscale Routing Loops Architecture Diagram](/_emdash/api/media/file/diag-cilium-tailscale-routing-loop-mtu-investigation.png)
+
 ## 2. Kernel Packet Tracing with eBPF
 
 To diagnose where packets were disappearing or getting delayed, we deployed low-level tracing tools across the network stack.
@@ -222,7 +226,8 @@ Following the fix, we benchmarked pod-to-Tailscale network performance under sus
 
 ```bash
 # Test from inside a Kubernetes pod
-kubectl run net-test --rm -it --image=curlimages/curl -- curl -o /dev/null -s -w 'Total Time: %{time_total}s, HTTP: %{http_code}\n' https://internal-exit.node.tailscale/healthz
+kubectl run net-test --rm -it --image=curlimages/curl -- curl -o /dev/null -s -w 'Total Time: %{time_total}s, HTTP: %{http_code}
+' https://internal-exit.node.tailscale/healthz
 # Total Time: 0.012140s, HTTP: 200
 
 # Ping verification
@@ -266,6 +271,8 @@ spec:
 However, deploying this manifest in Traefik v3 immediately produces an infuriating symptom: **HTTP 404 Not Found** on all incoming requests, with no obvious error in the application logs.
 
 ---
+
+![Fixing Cross-Namespace 404s in Traefik v3 Architecture Diagram](/_emdash/api/media/file/diag-traefik-v3-cross-namespace-404-resolution.png)
 
 ## 2. Root Cause: Traefik v3's Zero-Trust Default Security Boundary
 
@@ -405,6 +412,8 @@ Distributing and keeping this CA bundle synchronized across 20+ dynamic namespac
 
 ---
 
+![Kubernetes PKI: Moving from Kyverno to Trust-Mgr Architecture Diagram](/_emdash/api/media/file/diag-internal-ca-injection-trust-manager-kyverno-pivot.png)
+
 ## 2. The First Attempt: Kyverno Mutate & Generate Policies
 
 Initially, we implemented CA injection using **Kyverno**, the popular Kubernetes-native policy engine. We created a `ClusterPolicy` that:
@@ -475,10 +484,7 @@ ConfigMap: enterprise-ca-bundle                                ConfigMap: enterp
 helm repo add jetstack https://charts.jetstack.io
 helm repo update
 
-helm upgrade --install trust-manager jetstack/trust-manager \
-  --namespace cert-manager \
-  --set defaultPackage.enabled=true \
-  --wait
+helm upgrade --install trust-manager jetstack/trust-manager   --namespace cert-manager   --set defaultPackage.enabled=true   --wait
 ```
 
 ### Step 2: Define the Unified Cluster Bundle
@@ -557,6 +563,8 @@ When running virtualized research environments (such as CTI honeypots, malware a
 However, attaching a second L2 interface introduces a notorious networking pathology: **Asymmetric Routing and Default Gateway Collision**.
 
 ---
+
+![KubeVirt Multus L2 & Linux Policy Routing Architecture Diagram](/_emdash/api/media/file/diag-kubevirt-multus-l2-policy-routing.png)
 
 ## 2. Anatomy of the Asymmetric Routing Trap
 
@@ -722,6 +730,8 @@ When an application inside the VM writes a block of data:
 The result is severe I/O amplification, latency spikes, and CPU starvation in the `virt-launcher` pod.
 
 ---
+
+![Tuning KubeVirt Disks with RAW Block on Longhorn Architecture Diagram](/_emdash/api/media/file/diag-kubevirt-storage-tuning-block-datavolume-longhorn.png)
 
 ## 2. FIO Benchmark: The Baseline Filesystem Penalty
 
@@ -892,6 +902,8 @@ The request fails with a **404 Not Found**! The user assumes their ingress is br
 
 ---
 
+![Traefik v3 Port 80 Drop Pitfalls & HTTPS Redirect Architecture Diagram](/_emdash/api/media/file/diag-traefik-ingressroute-tls-port-80-drop-behavior.png)
+
 ## 2. Why Traefik IngressRoute Drops Port 80 Traffic
 
 Traefik's routing model is built on strict separation of concerns:
@@ -1018,6 +1030,8 @@ GitOps Deploy ──> New Hashed Chunks Uploaded (Immutable, TTL=1yr)
 ```
 
 ---
+
+![Stop Invalidating CDN Caches on Deploy Architecture Diagram](/_emdash/api/media/file/diag-stop-invalidating-cdn-caches-on-deploy.png)
 
 ## 2. Anatomy of the Failure: Why HTML and Assets Collide
 
@@ -1208,6 +1222,107 @@ curl -sI https://www.example.com/threat/api/system/health | grep -iE "cache-cont
 1. **If a file has a build hash, never invalidate it**: Set `max-age=31536000, immutable` and cache it forever.
 2. **If a file points to build hashes (HTML), never cache it permanently**: Use `no-cache` or `s-maxage=60` with SWR so edges automatically rotate without operator intervention.
 3. **Reserve CDN Invalidations for anomalies**: Invalidations should only exist for emergency rollbacks, instant takedowns of leaked secrets, or updating unhashed static files (`favicon.ico`, `robots.txt`).
+"""
+    },
+    "homelab-k3s-audit-hardening-zero-downtime": {
+        "title": "Auditing & Hardening a 4-Node k3s Homelab Stack",
+        "excerpt": "End-to-end k3s homelab audit: Longhorn engine upgrades, CNPG Barman Cloud Plugin migration, eBPF noise tuning, memory governance, and S3 log retention.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["kubernetes", "storage", "observability", "security", "gitops"]
+        },
+        "markdown": """## 1. Why "It Works" Is Never Enough
+
+Running a multi-node Kubernetes homelab over a WireGuard mesh (`k3s` + `Cilium` + `Longhorn` + `CloudNativePG` + `KubeVirt` + `Wazuh`) often creates an illusion of stability: pods are `Running`, dashboards load, and backups succeed. Yet beneath the surface, heterogeneous hardware (x86_64 servers alongside a 3.8 GiB ARM64 single-board node) silently accumulates architectural debt—unbounded memory limits, stale storage engine generations, deprecated backup APIs, and noisy telemetry pipelines.
+
+This post-audit engineering report documents how we systematically hardened a 4-node k3s cluster across **six operational pillars** without downtime.
+
+![Heterogeneous 4-Node Topology & Memory Governance](/_emdash/api/media/file/diag-homelab-k3s-audit-topology.png)
+
+---
+
+## 2. Heterogeneous Scheduling & Memory Governance
+
+### 2.1 Architecture Guards + Soft `nodeAffinity`
+Hard `nodeSelector: kubernetes.io/hostname` pins prevent automatic failover when a node reboots, whereas completely unconstrained scheduling lets heavy workloads stampede onto a constrained 3.8 GiB ARM64 microSD node (`edge-arm64`).
+
+We standardized a two-tier placement invariant:
+- **Hard capability guards (`nodeSelector`)**: `kubernetes.io/arch: amd64` (and `longhorn: enabled` for block-backed workloads) keeps databases, Trivy scan jobs, OBI eBPF tracers, and `virt-handler` off `edge-arm64`.
+- **Soft node preferences (`preferredDuringSchedulingIgnoredDuringExecution`)**: Weight `100` spreads stateful/aux workloads across `ctrl-01`, `worker-01`, and `worker-02` under normal operation while preserving automatic failover.
+
+### 2.2 `LimitRange`, Swap Elimination & Memory Rightsizing
+We deployed a baseline `LimitRange` across all 36 active namespaces, set `vm.swappiness=1` cluster-wide, flushed 614 MiB of residual swap on `ctrl-01` (`swapoff -a && swapon -a`), and rightsized oversized limits:
+
+| Workload | Before (`limit`) | After (`limit`) | Rationale |
+| :--- | :---: | :---: | :--- |
+| Local LLM (`qwen-server` / `plamo`) | `6Gi` / `4Gi` | `4Gi` / `3584Mi` | Fixed GGUF model footprint (~2.5 GiB) |
+| `wazuh-manager` + `s3-sync` | `3Gi` + `512Mi` | `2Gi` + `256Mi` | Reduced after audit log truncation fix |
+| `tempo` / `loki` (`singleBinary` + sidecar) | `3Gi` / `3Gi` | `2Gi` / `1536Mi + 256Mi` | Matches 24h trace / 30d log retention |
+| `keycloak` (`req` / `lim`) | `1500Mi` / `2500Mi` | `768Mi` / `1536Mi` | Actual RSS ~650 MiB |
+| `longhorn-manager` (DaemonSet) | `3Gi` | `1Gi` | Actual RSS ~280 MiB |
+| KubeVirt Router VM (`deverticulum`) | Unbounded (old VMI) | `3Gi` | Explicit Tier-5 cap + `runStrategy: Always` |
+
+---
+
+## 3. Storage & Database Resilience
+
+![Hardened Storage, Backup, Telemetry & GitOps Pipelines](/_emdash/api/media/file/diag-homelab-k3s-audit-pipelines.png)
+
+### 3.1 Cleaning 4 Generations of Longhorn `instance-manager` Pods
+Upgrading the Longhorn Helm chart upgrades `longhorn-manager`, **but leaves existing volumes on their old engine image** when `concurrent-automatic-engine-upgrade-per-node-limit` defaults to `"0"`. Across four minor upgrades, 36 volumes stayed pinned on `v1.9.1`, keeping 9 `instance-manager` pods alive across 4 versions.
+
+```bash
+# Upgrade all volumes to the active engine image, then prevent recurrence (throttled to 1/node):
+kubectl patch settings.longhorn.io -n longhorn-system \\
+  concurrent-automatic-engine-upgrade-per-node-limit \\
+  --type merge -p '{"value":"1"}'
+```
+
+After upgrading all 36 volumes to `v1.13.0`, deleting 5 orphaned snapshots, and removing the unused `v1.9.1` `EngineImage`, `instance-manager` pods dropped cleanly from **9 to 4** (1 per node). We also enabled `default-data-locality: best-effort` and `replica-auto-balance: best-effort`.
+
+### 3.2 Migrating 11 CNPG Clusters to Barman Cloud Plugin (`v0.16.0`)
+CloudNativePG's native `spec.backup.barmanObjectStore` is deprecated and scheduled for removal in CNPG `1.32.0`. We deployed `plugin-barman-cloud` (`v0.16.0`), created `ObjectStore/minio-store` (`barmancloud.cnpg.io/v1`) in all 11 database namespaces pointing to existing `s3://cnpg-backup/<app>/` paths, verified an end-to-end plugin `Backup` CR on staging, and migrated all 11 live clusters plus the sequential backup `CronJob` without losing PITR history.
+
+```yaml
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: app-db
+  namespace: app-prod
+spec:
+  instances: 2
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: minio-store
+```
+
+---
+
+## 4. Telemetry Hygiene, S3 Cost Governance & GitOps
+
+### 4.1 Stopping the 15,864-Leaf Audit Log Overflow in Wazuh
+Rule 7 of our Kubernetes `audit-policy.yaml` previously logged all cluster mutations at `level: RequestResponse`. Every KubeVirt or Longhorn CRD update emitted full object payloads—up to **15,864 JSON leaves**—overflowing Wazuh `analysisd.decoder_order_size=1024` (`ERROR: Too many fields for JSON decoder.`).
+
+We scoped **Rule 6b** to `level: Request` exclusively for `pods`, `deployments`, `daemonsets`, and `cronjobs` (`create`/`patch`), while lowering generic Rule 7 mutations to `level: Metadata`:
+- Audit JSON leaves dropped from **15,864 → ~40** on routine CRD updates.
+- Forensic payloads for workload creation/modification remain 100% intact.
+- In Falco, we added `user_read_sensitive_file_conditions` for host `wazuh-modulesd` SCA checks on `/etc/sudoers*` to eliminate false-positive noise.
+
+### 4.2 Tiered Retention Without S3 Glacier Traps
+- **Wazuh Manager & OpenSearch**: `s3-sync` sidecar deletes local logs >30 days *only* after `aws s3 sync` succeeds; OpenSearch ISM (`wazuh-alerts-retention-30d`) prunes indices >30 days; S3 `wazuh/` keeps 90 days in **S3 Standard** (avoiding Glacier's 128 KB minimum object charge and 90-day early-deletion penalty for small log chunks).
+- **Loki & Prometheus**: Loki `720h` (30 days) with Compactor + S3 `fake/` & `index/` 30-day lifecycle; Prometheus 7 days / 15 GB on `local-path` NVMe to avoid Longhorn VXLAN I/O overhead; Tempo 24 hours.
+- **GitOps (`argocd-image-updater`)**: Standardized `newest-build` tracking across all Helm apps so ArgoCD only syncs container tags verified to exist in GHCR, eliminating CI race `ImagePullBackOff` errors.
+
+---
+
+## 5. Key Takeaways
+
+1. **Always couple storage chart upgrades with throttled engine upgrades** (`concurrent-automatic-engine-upgrade-per-node-limit: "1"`).
+2. **Scope Kubernetes audit `Request` logging to workload kinds** rather than logging every CRD status patch at `RequestResponse`.
+3. **Separate architecture capability (`amd64`) from soft node preferences** so heterogeneous clusters stay balanced without sacrificing HA failover.
 """
     }
 }

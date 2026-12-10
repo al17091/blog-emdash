@@ -134,10 +134,62 @@ docker exec lab-infra-workspace-1 gh run list --repo al17091/<repo-name> --limit
 docker exec lab-infra-workspace-1 gh run watch <CD_RUN_ID> --repo al17091/<repo-name> --exit-status
 ```
 
-#### Step 6: Reconcile Local Branches
+#### Step 6: Publish GitHub Release (Canonical Format)
+Always publish or update the GitHub Release corresponding to the new tag. Adhere strictly to the canonical release notes format:
+- **Title**: Strictly formatted as `v<SemVer>` (e.g. `v0.2.0`, never prefixed with project name).
+- **Heading**: Strictly `# What's Changed` (no version suffix in the heading).
+- **Summary**: Concise 1–2 sentence executive overview.
+- **Sections**: Grouped into numbered technical highlights (`## 🚀 Key Highlights & New Features`), container images table (`## 📦 Container Images (GHCR)`), and the comparison link (`## 📋 Full Commit Log (<prev> -> <curr>)` linking to GitHub compare without raw commit dumps).
+
+```bash
+cat << 'EOF' | docker exec -i lab-infra-workspace-1 gh release create vX.Y.Z \
+  --repo al17091/<repo-name> \
+  --title "vX.Y.Z" \
+  --notes-file -
+# What's Changed
+
+[Executive summary]
+
+---
+
+## 🚀 Key Highlights & New Features
+...
+EOF
+```
+
+#### Step 7: Reconcile Local Branches
 ```bash
 git checkout develop
 git pull origin develop
 ```
 
+---
+
+## 4. Semantic Versioning & Environment Lifecycle Policy
+
+### 4.1 SemVer Specifications & Git Tag Distinction
+- **Semantic Versioning (SemVer 2.0.0 Specification)**:  
+  A Semantic Version MUST NOT contain a leading `v` prefix. Valid SemVer identifiers follow `MAJOR.MINOR.PATCH` with optional pre-release identifiers (e.g., `1.2.0`, `0.1.2-rc.1`, `0.1.2-preview`).
+- **Git Release Tags**:  
+  Git release tags prefix the SemVer string with `v` (e.g., `v1.2.0`, `v0.1.2-rc.1`) to establish standard release references in Git and GitHub Releases. CI/CD pipelines strip the leading `v` to resolve the underlying SemVer value (e.g., `v1.2.0` -> `1.2.0`).
+
+### 4.2 Stability Hierarchy & Release Progression
+Release progression strictly follows the standard stability hierarchy:
+`Stability: Low ──> alpha ──> beta ──> rc (Release Candidate / preview) ──> Stable (GA)`
+
+### 4.3 Environment Mapping Policy
+| Git Tag Format | SemVer Form | Stability Stage | Target Environment | Target Branch | Role & Description |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `vX.Y.Z-rc.1` (`-preview`) | `X.Y.Z-rc.1` | Release Candidate | **STG (Staging)** | `develop` | Staging verification, integration validation, and cost/load profiling. NEVER deployed to PROD. |
+| `vX.Y.Z` | `X.Y.Z` | Stable (GA) | **PROD (Production)** | `main` | Production deployment. Tagged ONLY after full verification and `--merge` into `main`. |
+
+### 4.4 Tagging Rules & Invariants
+> [!CRITICAL]
+> **1. Strict Protection of Stable Release Tags (`vX.Y.Z`)**:  
+> - NEVER tag a stable release (`vX.Y.Z` / SemVer `X.Y.Z`) directly on the `develop` branch.
+> - Staging verification and preliminary testing on `develop` MUST strictly use pre-release tags (e.g., `vX.Y.Z-rc.1` or `vX.Y.Z-preview`).
+>
+> **2. Production Promotion Flow**:  
+> - Only after staging validation (metrics, resource costs, operational behavior) is fully verified may a PR be opened from `develop` to `main`.
+> - Once the PR is merged with a merge commit (`--merge`), the stable release tag `vX.Y.Z` MUST be created and pushed **exclusively on the `main` branch**.
 

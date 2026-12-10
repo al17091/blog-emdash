@@ -5,7 +5,7 @@ metadata:
   labels:
     app: blog-emdash
 spec:
-  replicas: 1
+  replicas: {{ .Values.replicaCount | default 1 }}
   selector:
     matchLabels:
       app: blog-emdash
@@ -14,8 +14,15 @@ spec:
       labels:
         app: blog-emdash
     spec:
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        {{- if .Values.persistence.enabled }}
+        node.longhorn.io/manage: "true"
+        {{- end }}
+      {{- if .Values.persistence.enabled }}
       securityContext:
         fsGroup: {{ .Values.securityContext.fsGroup }}
+      {{- end }}
       containers:
         - name: web
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
@@ -28,6 +35,26 @@ spec:
               value: "80"
             - name: EMDASH_DB
               value: "postgres"
+            - name: EMDASH_STORAGE
+              value: {{ .Values.storage.type | default "s3" | quote }}
+            {{- if eq (.Values.storage.type | default "s3") "s3" }}
+            - name: S3_ENDPOINT
+              value: {{ .Values.storage.s3.endpoint | quote }}
+            - name: S3_BUCKET
+              value: {{ .Values.storage.s3.bucket | quote }}
+            - name: S3_REGION
+              value: {{ .Values.storage.s3.region | default "us-east-1" | quote }}
+            - name: S3_ACCESS_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.storage.s3.secretName | quote }}
+                  key: S3_ACCESS_KEY_ID
+            - name: S3_SECRET_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.storage.s3.secretName | quote }}
+                  key: S3_SECRET_ACCESS_KEY
+            {{- end }}
             {{- if .Values.ingress.internalHost }}
             - name: EMDASH_SITE_URL
               value: "https://{{ .Values.ingress.internalHost }}"
@@ -69,10 +96,14 @@ spec:
             limits:
               cpu: 500m
               memory: 512Mi
+          {{- if .Values.persistence.enabled }}
           volumeMounts:
             - name: data-volume
               mountPath: /data
+          {{- end }}
+      {{- if .Values.persistence.enabled }}
       volumes:
         - name: data-volume
           persistentVolumeClaim:
             claimName: blog-emdash-data-pvc
+      {{- end }}

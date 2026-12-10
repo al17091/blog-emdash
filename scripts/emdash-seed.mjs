@@ -8,6 +8,7 @@ import { createDialect as createPostgresDialect } from "emdash/db/postgres";
 import { createDialect as createSqliteDialect } from "emdash/db/sqlite";
 import { applySeed, validateSeed } from "emdash/seed";
 import { LocalStorage } from "emdash/storage/local";
+import { createStorage as createS3Storage } from "emdash/storage/s3";
 
 function parseArgs(argv) {
 	const args = {
@@ -93,9 +94,15 @@ async function main() {
 	}
 	console.log("Seed file is valid");
 
-	const uploadsDir = resolve(process.cwd(), args.uploadsDir);
-	await mkdir(uploadsDir, { recursive: true });
-	const storage = new LocalStorage({ directory: uploadsDir, baseUrl: args.mediaBaseUrl });
+	const storageEngine = (process.env.EMDASH_STORAGE ?? "local").toLowerCase();
+	let storage;
+	if (storageEngine === "s3") {
+		storage = createS3Storage({});
+	} else {
+		const uploadsDir = resolve(process.cwd(), args.uploadsDir);
+		await mkdir(uploadsDir, { recursive: true });
+		storage = new LocalStorage({ directory: uploadsDir, baseUrl: args.mediaBaseUrl });
+	}
 
 	let dialect;
 	if (dbEngine === "postgres" || dbEngine === "pg") {

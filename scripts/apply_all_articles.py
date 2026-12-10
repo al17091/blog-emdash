@@ -12,10 +12,32 @@ from articles_tech_infra import ARTICLES_TECH_INFRA
 from articles_tech_sec_ai import ARTICLES_TECH_SEC_AI
 
 
+def build_featured_image(thumb: dict, title: str) -> dict:
+    return {
+        "provider": "local",
+        "id": thumb["id"],
+        "alt": title,
+        "width": thumb["width"],
+        "height": thumb["height"],
+        "mimeType": thumb["mimeType"],
+        "filename": thumb["filename"],
+        "meta": {"storageKey": thumb["storageKey"]},
+    }
+
+
 def main():
     seed_file = os.path.abspath("seed/seed.json")
     with open(seed_file, "r", encoding="utf-8") as f:
         seed_data = json.load(f)
+
+    manifest_path = os.path.abspath("uploads/generated/manifest.json")
+    thumbnails_by_slug = {}
+    if os.path.exists(manifest_path):
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+            thumbnails_by_slug = manifest.get("thumbnailsBySlug", {})
+    else:
+        print(f"Warning: {manifest_path} not found; featured_image will not be populated.")
 
     # Ensure posts collection content field is type "text" (Raw Markdown)
     for col in seed_data.get("collections", []):
@@ -47,6 +69,10 @@ def main():
             post["data"]["title"] = art["title"]
             post["data"]["excerpt"] = art["excerpt"]
             post["data"]["content"] = art["markdown"].strip()
+            if slug in thumbnails_by_slug:
+                post["data"]["featured_image"] = build_featured_image(thumbnails_by_slug[slug], art["title"])
+            else:
+                post["data"].pop("featured_image", None)
             if "taxonomies" in art:
                 post["taxonomies"] = art["taxonomies"]
             post["status"] = "draft"
@@ -67,7 +93,12 @@ def main():
                 "data": {
                     "title": art["title"],
                     "excerpt": art["excerpt"],
-                    "content": art["markdown"].strip()
+                    "content": art["markdown"].strip(),
+                    **(
+                        {"featured_image": build_featured_image(thumbnails_by_slug[slug], art["title"])}
+                        if slug in thumbnails_by_slug
+                        else {}
+                    ),
                 }
             }
             posts.append(new_post)

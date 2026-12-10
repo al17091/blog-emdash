@@ -1,7 +1,7 @@
 import node from "@astrojs/node";
 import react from "@astrojs/react";
 import { defineConfig, fontProviders } from "astro/config";
-import emdash, { local } from "emdash/astro";
+import emdash, { local, s3 } from "emdash/astro";
 import { postgres, sqlite } from "emdash/db";
 
 const dbEngine = (process.env['EMDASH_DB'] ?? "sqlite").toLowerCase();
@@ -12,6 +12,15 @@ const emdashDatabase =
 			// node-postgres can fall back to env (DATABASE_URL / PG*).
 			postgres(process.env['DATABASE_URL'] ? { connectionString: process.env['DATABASE_URL'] } : {})
 		: sqlite({ url: process.env['EMDASH_DATABASE_URL'] ?? "file:./data.db" });
+
+const storageEngine = (process.env['EMDASH_STORAGE'] ?? "local").toLowerCase();
+const emdashStorage =
+	storageEngine === "s3"
+		? s3()
+		: local({
+				directory: "./uploads",
+				baseUrl: "/_emdash/api/media/file",
+			});
 
 export default defineConfig({
 	output: "server",
@@ -32,10 +41,7 @@ export default defineConfig({
 		react(),
 		emdash({
 			database: emdashDatabase,
-			storage: local({
-				directory: "./uploads",
-				baseUrl: "/_emdash/api/media/file",
-			}),
+			storage: emdashStorage,
 			plugins: [],
 		}),
 	],
