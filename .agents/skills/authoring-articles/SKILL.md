@@ -222,4 +222,14 @@ git checkout develop
 git pull origin develop
 ```
 
+---
+
+## 9. Media Storage Architecture (Out-of-Image Invariant)
+
+- **Never bundle article images, thumbnails, or SVG diagrams into `public/` or the container image.**
+- Generate intermediate SVGs and rasterized assets strictly inside gitignored/dockerignored `uploads/` (`uploads/svg-staging/` and `uploads/generated/`).
+- **Always rasterize diagrams and thumbnails to PNG/JPG** (`node scripts/rasterize_media.mjs`) before syncing to EmDash media storage, because `/_emdash/api/media/file/:key` serves `image/svg+xml` with `Content-Disposition: attachment` and sandbox CSP, whereas `image/png` and `image/jpeg` render `inline`.
+- Sync rasterized assets to `/data/uploads` (PVC `blog-emdash-data-pvc`) and PostgreSQL `media` table using `./scripts/sync_media_to_k8s.sh <namespace>` (`blog-stg` or `blog`), then reference them via `/_emdash/api/media/file/<storageKey>` and `data.featured_image`.
+
+
 

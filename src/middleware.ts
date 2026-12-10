@@ -37,7 +37,7 @@ export const onRequest = defineMiddleware(async (context, next) => {
   // For admin and API routes, prevent CDN and browser caching
   if (
     url.pathname.startsWith("/_emdash/admin") ||
-    url.pathname.startsWith("/_emdash/api") ||
+    (url.pathname.startsWith("/_emdash/api") && !url.pathname.startsWith("/_emdash/api/media/file/")) ||
     url.pathname.startsWith("/api")
   ) {
     response.headers.set("Cache-Control", "private, no-cache, no-store, must-revalidate");
