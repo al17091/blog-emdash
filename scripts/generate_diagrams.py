@@ -628,6 +628,38 @@ def build_all():
         footer="Result: >95% edge cache hit ratio maintained across continuous deployments"
     )
 
+    files["why-authn-alone-loses-to-cve-fatigue-network-control-global-edge.svg"] = flow_diagram(
+        "Three Orthogonal Defense Planes: Global Edge, Network Mesh & AuthN/AuthZ",
+        "Shrinking internet reachability and lateral blast radius so CVEs become calm, scheduled maintenance",
+        [
+            {"title": "1. Global Edge", "badge": "EDGE", "color": C_CYAN, "arrow_label": "TLS", "lines": [
+                "• CloudFront TLS & WAF",
+                "• Blocks /_admin -> 403/404",
+                "• Origin-secret verification",
+                "• Absorbs bot/scan noise",
+            ]},
+            {"title": "2. Mesh & eBPF", "badge": "ACL", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "arrow_label": "L3/L4", "lines": [
+                "• Headscale/WG role ACLs",
+                "• *.example.internal only",
+                "• Cilium default-deny pods",
+                "• Strict DB/S3 port egress",
+            ]},
+            {"title": "3. App Auth", "badge": "OIDC", "color": C_INDIGO, "marker": "arr-indigo", "arrow_color": C_INDIGO, "arrow_label": "OK", "lines": [
+                "• Keycloak OIDC + RBAC",
+                "• Executes AFTER filtering",
+                "• Protects tenant state",
+                "• Zero public admin login",
+            ]},
+            {"title": "4. CVE Triage", "badge": "OPS", "color": C_AMBER, "lines": [
+                "• Public CRIT: 24h fix",
+                "• Internal-only: weekly",
+                "• Unfixable: reachability",
+                "• No 2 AM panic patching",
+            ]},
+        ],
+        footer="Result: AuthN/AuthZ becomes the inner lock while Global Edge + Network Control neutralize CVE reachability"
+    )
+
     thumbs = {
         "traefik-v3-coraza-wasm-segv-troubleshooting": thumbnail_svg(
             "Security / WAF",
@@ -740,6 +772,13 @@ def build_all():
             "Kernel-level HTTP/gRPC spans across heterogeneous nodes",
             ["ebpf", "tempo", "opentelemetry"],
             C_INDIGO, "pulse"
+        ),
+        "why-authn-alone-loses-to-cve-fatigue-network-control-global-edge": thumbnail_svg(
+            "Security / Architecture",
+            ["Why AuthN Alone", "Loses to CVE Fatigue"],
+            "Global edge boundaries, mesh ACLs, and calm vulnerability triage",
+            ["security", "zero-trust", "cve-triage"],
+            C_AMBER, "shield"
         ),
     }
 
