@@ -1227,6 +1227,111 @@
             }
           }
         }
+      },
+      {
+        "id": "posts:decoupling-observability-storage-local-path-s3-and-etcd-safety",
+        "slug": "decoupling-observability-storage-local-path-s3-and-etcd-safety",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "infrastructure"
+          ],
+          "tag": [
+            "kubernetes",
+            "security"
+          ]
+        },
+        "data": {
+          "title": "Decoupling Observability Storage: Why Prometheus, Loki, and Tempo Should Never Share etcd's Disk Path",
+          "excerpt": "Co-locating high-churn Prometheus TSDB and Loki writes on distributed block storage with etcd causes cascading iSCSI stalls and quorum loss. Here is how separating local-path NVMe, MinIO S3, and Alertmanager HA stabilizes the cluster.",
+          "content": "## 1. The Hidden Danger of \"Put Everything on Distributed Block Storage\"\n\nWhen building a Kubernetes cluster with distributed block storage (`Longhorn`), it is tempting to use the same default `StorageClass` for every StatefulSet: databases, application uploads, Prometheus TSDB, Loki chunks, and Tempo trace blocks.\n\nIn a converged cluster where control-plane nodes also host storage replicas, that uniformity creates a **catastrophic failure coupling**:\n\n1. **High-Churn Telemetry Saturation**: Prometheus compactions and Loki log ingestion generate continuous random and sequential write I/O across `open-iscsi` virtual block devices.\n2. **iSCSI Transient Stalls**: Under replica rebuilds or WAN latency jitter, a single stalled iSCSI write can trigger SCSI `critical medium error`, causing the Linux kernel to remount the underlying `ext4` filesystem Read-Only (`Aborting journal`).\n3. **etcd `fsync` Starvation**: Pods stuck in uninterruptible `D-state` I/O wait compete with `etcd` on the same node, pushing `etcd` `fsync` latency past leader election thresholds and collapsing the Kubernetes API.\n\n---\n\n## 2. Three-Tier Storage Separation Architecture\n\n![Three-Tier Storage Separation for Databases, Metrics, and Traces](/_emdash/api/media/file/diag-decoupling-observability-storage-local-path-s3-and-etcd-safety.png)\n\nTo break this failure domain, storage must be matched to **durability requirements** and **write patterns**:\n\n| Workload Class | Retention / SLA | Storage Backend | Rationale |\n| :--- | :--- | :--- | :--- |\n| **Transactional DBs** (`CNPG` PostgreSQL, `Keycloak`) | Permanent + PITR | `Longhorn` replicated block + `Barman Cloud` S3 WAL | Requires synchronous durability, snapshots, and cross-node failover |\n| **High-Churn Metrics** (`Prometheus` TSDB) | 7 days / 15 GB | `local-path` (host NVMe/SSD) | Zero iSCSI/VXLAN overhead; cannot stall `etcd` via Longhorn rebuilds |\n| **Logs & Traces** (`Loki`, `Tempo`) | 24h–30d | **Object Storage (`MinIO` / `S3`)** + `emptyDir` WAL | Eliminates 20–40 GiB Longhorn PVCs; decouples compaction from node disks |\n\n---\n\n## 3. Concrete Configuration Patterns\n\n### 3.1 Prometheus on `local-path` with Bounded Retention\nBy pinning Prometheus to `local-path` on a dedicated worker node with an explicit `retentionSize` (`15GB`) and `retention` (`7d`), TSDB compaction never touches the distributed block layer:\n\n```yaml\nprometheus:\n  prometheusSpec:\n    retention: 7d\n    retentionSize: 15GB\n    storageSpec:\n      volumeClaimTemplate:\n        spec:\n          storageClassName: local-path\n          accessModes: [\"ReadWriteOnce\"]\n          resources:\n            requests:\n              storage: 20Gi\n```\n\n### 3.2 Tempo & Loki Stateless via MinIO S3\nFor traces (`Tempo`) and logs (`Loki`), moving block storage to an S3-compatible endpoint (`MinIO`) removes the StatefulSet PVC requirement for long-lived blocks entirely:\n\n```yaml\n# Tempo Helm values: stateless S3 trace backend + emptyDir WAL\npersistence:\n  enabled: false\n\ntempo:\n  retention: 24h\n  extraArgs:\n    config.expand-env: \"true\"\n  extraEnvFrom:\n    - secretRef:\n        name: tempo-s3-secret\n  storage:\n    trace:\n      backend: s3\n      s3:\n        bucket: tempo-traces\n        endpoint: minio.minio.svc.cluster.local:9000\n        access_key: \"${TEMPO_S3_ACCESS_KEY}\"\n        secret_key: \"${TEMPO_S3_SECRET_KEY}\"\n        insecure: true\n      wal:\n        path: /var/tempo/wal\n```\n\n### 3.3 Alertmanager HA (`replicas: 2`)\nFinally, observability resilience is incomplete if your alerting router is a single pod on the same node being drained. Scaling `Alertmanager` to `replicas: 2` with gossip clustering ensures alert deduplication and delivery survive single-node restarts.\n\n---\n\n## 4. Key Takeaways\n\n1. **Never share distributed iSCSI storage between `etcd` nodes and high-churn TSDB workloads**.\n2. **Use `local-path` for short-lived, high-IOPS Prometheus metrics** with strict `retentionSize` caps.\n3. **Offload logs and traces to S3/MinIO** so observability pods become lightweight, easily rescheduled workloads rather than heavy PVC anchors.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGQXBAXQ661N748TEKZXV1H",
+            "alt": "Decoupling Observability Storage: Why Prometheus, Loki, and Tempo Should Never Share etcd's Disk Path",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-decoupling-observability-storage-local-path-s3-and-etcd-safety.png",
+            "meta": {
+              "storageKey": "thumb-decoupling-observability-storage-local-path-s3-and-etcd-safety.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:internal-pki-step-ca-cert-manager-24h-certificate-rotation",
+        "slug": "internal-pki-step-ca-cert-manager-24h-certificate-rotation",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "security",
+            "infrastructure"
+          ],
+          "tag": [
+            "kubernetes",
+            "security"
+          ]
+        },
+        "data": {
+          "title": "Zero-Touch Internal PKI: Automated 24-Hour TLS Rotation with Step-CA and cert-manager",
+          "excerpt": "Long-lived self-signed certificates inevitably expire at the worst possible moment. Here is how to run an automated internal PKI using step-ca and cert-manager to issue and rotate 24-hour TLS certificates across Kubernetes.",
+          "content": "## 1. Why Long-Lived Internal Certificates Always Break\n\nEvery internal platform starts with the same shortcut: generate a 1-year or 10-year self-signed TLS certificate, drop it into a Kubernetes `Secret`, and promise to rotate it before it expires.\n\nInevitably, two things happen:\n- **Silent Expiration**: Manual renewal is forgotten, breaking internal gRPC, OIDC, or Ingress endpoints overnight.\n- **Unbounded Compromise Window**: If a private key leaks from a container or backup, a 365-day certificate remains valid for months without complex CRL/OCSP infrastructure.\n\nThe antidote is **short-lived certificates (24 hours)** issued and renewed automatically by `cert-manager` backed by an internal `step-ca` instance.\n\n---\n\n## 2. Automated 24-Hour Internal PKI Architecture\n\n![Automated 24-Hour Internal PKI with Step-CA and cert-manager](/_emdash/api/media/file/diag-internal-pki-step-ca-cert-manager-24h-certificate-rotation.png)\n\nIn this architecture:\n1. **`step-ca` (Internal CA)** runs inside a dedicated `pki` namespace backed by PostgreSQL (`CNPG`) for certificate serial tracking and an encrypted JWK provisioner.\n2. **`step-issuer` / `ClusterIssuer`** connects `cert-manager` to `step-ca` using the JWK provisioner key stored in a Kubernetes `Secret`.\n3. **Application `Certificate` resources** request `duration: 24h` and `renewBefore: 8h`—meaning every internal TLS certificate rotates automatically every **16 hours** with zero human intervention.\n\n---\n\n## 3. Declarative Configuration\n\n### 3.1 ClusterIssuer & Short-Lived Certificate Spec\nEvery internal service (`*.example.internal`) simply declares a `Certificate` referencing the internal `ClusterIssuer`:\n\n```yaml\napiVersion: cert-manager.io/v1\nkind: Certificate\nmetadata:\n  name: app-internal-tls\n  namespace: web-prod\nspec:\n  secretName: app-internal-tls-secret\n  duration: 24h\n  renewBefore: 8h\n  issuerRef:\n    name: step-ca-issuer\n    kind: ClusterIssuer\n  dnsNames:\n    - app.example.internal\n```\n\n### 3.2 Operational Invariants for Safe Rotation\n1. **Sync the Provisioner JWK via IaC**: If `step-ca`'s `ca.json` JWK key is regenerated during a DB reset, `cert-manager`'s `step-ca-provisioner-password` `Secret` must be synchronized atomically; otherwise `cert-manager` fails with `provisioner not found` or `invalid JWK`.\n2. **Distribute the Root CA Globally**: Pair `step-ca` with `trust-manager` (`Bundle` CRD) so every namespace automatically receives the internal Root CA `ConfigMap` for pod-to-pod TLS verification.\n3. **Never Bypass `cert-manager` with Manual `step` CLI Secrets**: Keep all Ingress and mTLS secrets owned by `Certificate` CRs so `kubectl get certificates -A` gives a single source of truth for expiration and `Ready` status.\n\n---\n\n## 4. Key Takeaways\n\n1. **Make 24-hour lifetimes the default**: Short-lived certificates turn key revocation from an emergency into a non-event—every leaf cert expires within a single day.\n2. **Automate both issuance and trust distribution**: `step-ca` + `cert-manager` handles leaf rotation, while `trust-manager` ensures workloads trust the internal Root CA without custom Docker images.\n3. **Verify rotation health continuously**: Alert on `certmanager_certificate_ready_status == 0` rather than waiting for expiration, catching provisioner mismatches 8 hours before any certificate expires.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGJ8MXTZCDZ38NQ7YC0D350",
+            "alt": "Zero-Touch Internal PKI: Automated 24-Hour TLS Rotation with Step-CA and cert-manager",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-internal-pki-step-ca-cert-manager-24h-certificate-rotation.png",
+            "meta": {
+              "storageKey": "thumb-internal-pki-step-ca-cert-manager-24h-certificate-rotation.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:silent-tcp-drop-444-vs-domain-waf-403-edge-defense",
+        "slug": "silent-tcp-drop-444-vs-domain-waf-403-edge-defense",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "security",
+            "infrastructure"
+          ],
+          "tag": [
+            "waf",
+            "security",
+            "kubernetes"
+          ]
+        },
+        "data": {
+          "title": "Silent TCP Drops (444) vs. Domain WAF Blocking (403): Eliminating Alert Fatigue at the Edge",
+          "excerpt": "Host-based IP bans break CDN edges and lock out operators behind VPNs. Here is how to separate SIEM detection from layer-appropriate enforcement: silently drop raw IP scanners with HTTP 444 while blocking domain-targeted attacks with ModSecurity CRS 403.",
+          "content": "## 1. Why Classical Host-Based IP Bans Fail in Modern Topologies\n\nTraditional host-based Intrusion Prevention Systems (IPS) rely on scripts like `firewall-drop` to insert `iptables` or `nftables` `DROP` rules whenever an authentication failure or suspicious HTTP pattern appears in a log file.\n\nIn a modern layered infrastructure—combining a CDN edge (`CloudFront`), a WireGuard overlay mesh, and Kubernetes ingress—blind IP-level blocking creates three recurring operational failures:\n\n1. **CDN Collateral Outages**: When all public traffic arrives from CDN edge PoPs (even with `X-Forwarded-For`), a misconfigured log parser that bans the peer IP cuts off thousands of legitimate users.\n2. **Operator Self-DoS**: A few failed probes or expired tokens over a shared VPN gateway IP can lock administrators out of their own jump hosts.\n3. **Unmanageable Allowlists**: Maintaining ever-changing CDN CIDR lists inside host firewall rules adds operational fragility and contradicts zero-trust design.\n\n---\n\n## 2. Separating \"Detect\" from \"Enforce\" Across Layers\n\n![Silent TCP Drop 444 vs Domain WAF 403 Edge Defense Architecture](/_emdash/api/media/file/diag-silent-tcp-drop-444-vs-domain-waf-403-edge-defense.png)\n\nInstead of letting a SIEM agent mutate host firewalls, we assign **detection** and **enforcement** to the exact layer that has full context:\n\n| Traffic Type | Detection / Enforcement Layer | Action Taken | SIEM Noise Profile |\n| :--- | :--- | :--- | :--- |\n| **Direct-IP / Bad `Host` Scanners** | Edge Gateway `Nginx` | `return 444` (immediate TCP close, zero bytes returned) | Logged quietly at low severity (Info); **no alert notification** |\n| **Missing Origin-Verify Secret** | Edge Gateway `Nginx` | `return 444` (drops CDN-bypass attempts) | Low-noise metric/counter |\n| **Domain-Targeted Payloads** (`SQLi`, `XSS`, `RCE`, `/.env`) | `ModSecurity v3` + `OWASP CRS v4` | `HTTP 403 Forbidden` per request | High-signal security event forwarded to `Wazuh` SIEM |\n| **East-West / Pod Pivot Attempts** | `Cilium` eBPF `CiliumNetworkPolicy` | Kernel-level L3/L4 packet drop | Audited via `Hubble` drops |\n\n> **Design Principle**: `Wazuh` acts strictly as the **Detect & Correlate** engine (`Active Response` disabled cluster-wide). Enforcement happens inline at the proxy or eBPF datapath, never by mutating host `iptables`.\n\n---\n\n## 3. Implementing Silent `444` vs. Request-Level `403`\n\n### 3.1 Edge `Nginx` Server Block (Dropping Non-CDN & Raw-IP Probes)\nAutomated internet scanners constantly sweep public IPv4 ranges for `/wp-login.php`, `/.git/config`, or `/boaform/admin/formLogin` using raw IP addresses. Returning `403 Forbidden` to those scanners wastes CPU, leaks server headers, and triggers noisy `HTTP 403` SIEM rules.\n\nNginx's non-standard `444` status code closes the TCP connection immediately without sending headers or a body:\n\n```nginx\n# Validate CDN origin-verify header via map\nmap $http_x_edge_secret $origin_allowed {\n    default 0;\n    \"rotated-edge-secret-token\" 1;\n}\n\nserver {\n    listen 80 default_server;\n    listen 443 ssl http2 default_server;\n\n    # 1. Drop raw IP scans and unknown Host headers silently\n    if ($host != \"origin.example.com\") {\n        return 444;\n    }\n\n    # 2. Drop requests bypassing the CDN edge\n    if ($origin_allowed = 0) {\n        return 444;\n    }\n\n    # 3. Domain-validated requests proceed to ModSecurity CRS v4\n    modsecurity on;\n    location / {\n        proxy_pass http://k3s_ingress;\n    }\n}\n```\n\n### 3.2 Why `403` Is Reserved for Domain-Targeted Attacks\nOnce a request passes both the `Host` check and the `X-Edge-Secret` check, we know it genuinely traversed the CDN targeting our public domain. At that point:\n- **ModSecurity v3 + OWASP CRS v4** inspects headers, query strings, and bodies, returning **`HTTP 403`** *only* for the offending request—never banning the CDN IP.\n- **Wazuh SIEM** ingests those `403` events as high-confidence alerts, knowing 100% of background raw-IP scanner noise has already been discarded at `444`.\n\n---\n\n## 4. Operational Results\n\n1. **Zero CDN Lockouts**: Edge PoP IPs are never blacklisted at the OS firewall level, even during sustained application-layer fuzzing.\n2. **Dramatic Alert Noise Reduction**: Raw-IP port/path probes vanish from critical SIEM dashboards while remaining searchable in archive logs.\n3. **Clear Incident Signal**: Every `403` alert in the security hub represents a real domain-targeted payload that actually reached the WAF rule engine.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGCKACPQQHR68VHPH0K8WEH",
+            "alt": "Silent TCP Drops (444) vs. Domain WAF Blocking (403): Eliminating Alert Fatigue at the Edge",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-silent-tcp-drop-444-vs-domain-waf-403-edge-defense.png",
+            "meta": {
+              "storageKey": "thumb-silent-tcp-drop-444-vs-domain-waf-403-edge-defense.png"
+            }
+          }
+        }
       }
     ]
   }

@@ -660,6 +660,78 @@ def build_all():
         footer="Result: AuthN/AuthZ becomes the inner lock while Global Edge + Network Control neutralize CVE reachability"
     )
 
+    files["silent-tcp-drop-444-vs-domain-waf-403-edge-defense.svg"] = compare_diagram(
+        "Edge Enforcement: Silent HTTP 444 vs. Domain WAF HTTP 403",
+        "Wazuh acts strictly as Detect/SIEM while inline proxies drop raw-IP scanners silently",
+        {"title": "Raw-IP / Non-CDN Probes", "badge": "DROP 444", "color": C_AMBER, "lines": [
+            "• Host != origin.example.com",
+            "• Missing X-Edge-Secret header",
+            "• Nginx executes return 444",
+            "• Immediate TCP close, 0 bytes",
+            "• Logged quietly (no alert storm)",
+        ]},
+        {"title": "Domain-Targeted Payloads", "badge": "WAF 403", "color": C_GREEN, "lines": [
+            "• Valid CDN origin + domain Host",
+            "• ModSecurity v3 + OWASP CRS v4",
+            "• Request-level HTTP 403 block",
+            "• Never bans CDN edge PoP IPs",
+            "• High-signal Wazuh SIEM alert",
+        ]},
+        footer="Outcome: Zero CDN collateral outages, zero operator lockouts, and high-signal SIEM alerts"
+    )
+
+    files["decoupling-observability-storage-local-path-s3-and-etcd-safety.svg"] = flow_diagram(
+        "Three-Tier Storage Separation for Cluster & Observability Stability",
+        "Isolating etcd from high-churn TSDB writes and offloading logs/traces to MinIO S3",
+        [
+            {"title": "1. Transactional", "badge": "LONGHORN", "color": C_INDIGO, "arrow_label": "PITR", "lines": [
+                "• CNPG PostgreSQL & Keycloak",
+                "• Replicated block storage",
+                "• Barman Cloud S3 WAL",
+                "• Strict fsync durability",
+            ]},
+            {"title": "2. Metrics TSDB", "badge": "NVME", "color": C_CYAN, "arrow_label": "7d Cap", "lines": [
+                "• Prometheus on local-path",
+                "• Zero iSCSI/VXLAN overhead",
+                "• Bounded 15GB / 7d cap",
+                "• Cannot stall etcd nodes",
+            ]},
+            {"title": "3. Logs & Traces", "badge": "MINIO S3", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "arrow_label": "HA", "lines": [
+                "• Tempo & Loki on S3 buckets",
+                "• Stateless emptyDir WAL",
+                "• No 20Gi Longhorn PVCs",
+                "• Alertmanager replicas: 2",
+            ]},
+        ],
+        footer="Result: Longhorn rebuilds never trigger etcd quorum loss or observability I/O deadlocks"
+    )
+
+    files["internal-pki-step-ca-cert-manager-24h-certificate-rotation.svg"] = flow_diagram(
+        "Zero-Touch 24-Hour Internal PKI Rotation Pipeline",
+        "Automated short-lived TLS lifecycle via step-ca, cert-manager, and trust-manager",
+        [
+            {"title": "1. Step-CA Core", "badge": "PKI", "color": C_AMBER, "arrow_label": "JWK", "lines": [
+                "• Internal Root/Intermediate",
+                "• CNPG PostgreSQL backend",
+                "• Encrypted JWK provisioner",
+                "• Isolated pki namespace",
+            ]},
+            {"title": "2. cert-manager", "badge": "ROTATE", "color": C_CYAN, "arrow_label": "16h", "lines": [
+                "• ClusterIssuer: step-ca",
+                "• Certificate duration: 24h",
+                "• Auto-renewBefore: 8h",
+                "• Zero manual cert edits",
+            ]},
+            {"title": "3. Workloads", "badge": "TRUST", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• *.example.internal TLS",
+                "• trust-manager CA bundle",
+                "• Hot-reloaded by Traefik",
+                "• 24h max blast radius",
+            ]},
+        ],
+        footer="Result: Zero expired-cert outages and a strict 24-hour cryptographic exposure window"
+    )
+
     thumbs = {
         "traefik-v3-coraza-wasm-segv-troubleshooting": thumbnail_svg(
             "Security / WAF",
@@ -779,6 +851,27 @@ def build_all():
             "Global edge boundaries, mesh ACLs, and calm vulnerability triage",
             ["security", "zero-trust", "cve-triage"],
             C_AMBER, "shield"
+        ),
+        "silent-tcp-drop-444-vs-domain-waf-403-edge-defense": thumbnail_svg(
+            "Edge / WAF",
+            ["Silent 444 Drops", "vs. Domain WAF 403"],
+            "Eliminating alert fatigue and CDN lockouts at the edge gateway",
+            ["waf", "nginx-444", "wazuh"],
+            C_AMBER, "shield"
+        ),
+        "decoupling-observability-storage-local-path-s3-and-etcd-safety": thumbnail_svg(
+            "Storage / Reliability",
+            ["Decoupling Metrics", "and Trace Storage", "from etcd Disks"],
+            "Separating local-path NVMe, MinIO S3, and Alertmanager HA",
+            ["prometheus", "tempo-s3", "etcd"],
+            C_CYAN, "stack"
+        ),
+        "internal-pki-step-ca-cert-manager-24h-certificate-rotation": thumbnail_svg(
+            "PKI / Automation",
+            ["Zero-Touch 24-Hour", "Internal TLS", "Rotation"],
+            "Automated short-lived certificates with step-ca and cert-manager",
+            ["step-ca", "cert-manager", "pki"],
+            C_GREEN, "shield"
         ),
     }
 

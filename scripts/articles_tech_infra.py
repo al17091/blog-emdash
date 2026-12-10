@@ -1324,6 +1324,167 @@ We scoped **Rule 6b** to `level: Request` exclusively for `pods`, `deployments`,
 2. **Scope Kubernetes audit `Request` logging to workload kinds** rather than logging every CRD status patch at `RequestResponse`.
 3. **Separate architecture capability (`amd64`) from soft node preferences** so heterogeneous clusters stay balanced without sacrificing HA failover.
 """
+    },
+    "decoupling-observability-storage-local-path-s3-and-etcd-safety": {
+        "title": "Decoupling Observability Storage: Why Prometheus, Loki, and Tempo Should Never Share etcd's Disk Path",
+        "excerpt": "Co-locating high-churn Prometheus TSDB and Loki writes on distributed block storage with etcd causes cascading iSCSI stalls and quorum loss. Here is how separating local-path NVMe, MinIO S3, and Alertmanager HA stabilizes the cluster.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["kubernetes", "security"]
+        },
+        "markdown": """## 1. The Hidden Danger of "Put Everything on Distributed Block Storage"
+
+When building a Kubernetes cluster with distributed block storage (`Longhorn`), it is tempting to use the same default `StorageClass` for every StatefulSet: databases, application uploads, Prometheus TSDB, Loki chunks, and Tempo trace blocks.
+
+In a converged cluster where control-plane nodes also host storage replicas, that uniformity creates a **catastrophic failure coupling**:
+
+1. **High-Churn Telemetry Saturation**: Prometheus compactions and Loki log ingestion generate continuous random and sequential write I/O across `open-iscsi` virtual block devices.
+2. **iSCSI Transient Stalls**: Under replica rebuilds or WAN latency jitter, a single stalled iSCSI write can trigger SCSI `critical medium error`, causing the Linux kernel to remount the underlying `ext4` filesystem Read-Only (`Aborting journal`).
+3. **etcd `fsync` Starvation**: Pods stuck in uninterruptible `D-state` I/O wait compete with `etcd` on the same node, pushing `etcd` `fsync` latency past leader election thresholds and collapsing the Kubernetes API.
+
+---
+
+## 2. Three-Tier Storage Separation Architecture
+
+![Three-Tier Storage Separation for Databases, Metrics, and Traces](/_emdash/api/media/file/diag-decoupling-observability-storage-local-path-s3-and-etcd-safety.png)
+
+To break this failure domain, storage must be matched to **durability requirements** and **write patterns**:
+
+| Workload Class | Retention / SLA | Storage Backend | Rationale |
+| :--- | :--- | :--- | :--- |
+| **Transactional DBs** (`CNPG` PostgreSQL, `Keycloak`) | Permanent + PITR | `Longhorn` replicated block + `Barman Cloud` S3 WAL | Requires synchronous durability, snapshots, and cross-node failover |
+| **High-Churn Metrics** (`Prometheus` TSDB) | 7 days / 15 GB | `local-path` (host NVMe/SSD) | Zero iSCSI/VXLAN overhead; cannot stall `etcd` via Longhorn rebuilds |
+| **Logs & Traces** (`Loki`, `Tempo`) | 24h–30d | **Object Storage (`MinIO` / `S3`)** + `emptyDir` WAL | Eliminates 20–40 GiB Longhorn PVCs; decouples compaction from node disks |
+
+---
+
+## 3. Concrete Configuration Patterns
+
+### 3.1 Prometheus on `local-path` with Bounded Retention
+By pinning Prometheus to `local-path` on a dedicated worker node with an explicit `retentionSize` (`15GB`) and `retention` (`7d`), TSDB compaction never touches the distributed block layer:
+
+```yaml
+prometheus:
+  prometheusSpec:
+    retention: 7d
+    retentionSize: 15GB
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 20Gi
+```
+
+### 3.2 Tempo & Loki Stateless via MinIO S3
+For traces (`Tempo`) and logs (`Loki`), moving block storage to an S3-compatible endpoint (`MinIO`) removes the StatefulSet PVC requirement for long-lived blocks entirely:
+
+```yaml
+# Tempo Helm values: stateless S3 trace backend + emptyDir WAL
+persistence:
+  enabled: false
+
+tempo:
+  retention: 24h
+  extraArgs:
+    config.expand-env: "true"
+  extraEnvFrom:
+    - secretRef:
+        name: tempo-s3-secret
+  storage:
+    trace:
+      backend: s3
+      s3:
+        bucket: tempo-traces
+        endpoint: minio.minio.svc.cluster.local:9000
+        access_key: "${TEMPO_S3_ACCESS_KEY}"
+        secret_key: "${TEMPO_S3_SECRET_KEY}"
+        insecure: true
+      wal:
+        path: /var/tempo/wal
+```
+
+### 3.3 Alertmanager HA (`replicas: 2`)
+Finally, observability resilience is incomplete if your alerting router is a single pod on the same node being drained. Scaling `Alertmanager` to `replicas: 2` with gossip clustering ensures alert deduplication and delivery survive single-node restarts.
+
+---
+
+## 4. Key Takeaways
+
+1. **Never share distributed iSCSI storage between `etcd` nodes and high-churn TSDB workloads**.
+2. **Use `local-path` for short-lived, high-IOPS Prometheus metrics** with strict `retentionSize` caps.
+3. **Offload logs and traces to S3/MinIO** so observability pods become lightweight, easily rescheduled workloads rather than heavy PVC anchors.
+"""
+    },
+    "internal-pki-step-ca-cert-manager-24h-certificate-rotation": {
+        "title": "Zero-Touch Internal PKI: Automated 24-Hour TLS Rotation with Step-CA and cert-manager",
+        "excerpt": "Long-lived self-signed certificates inevitably expire at the worst possible moment. Here is how to run an automated internal PKI using step-ca and cert-manager to issue and rotate 24-hour TLS certificates across Kubernetes.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "infrastructure"],
+            "tag": ["kubernetes", "security"]
+        },
+        "markdown": """## 1. Why Long-Lived Internal Certificates Always Break
+
+Every internal platform starts with the same shortcut: generate a 1-year or 10-year self-signed TLS certificate, drop it into a Kubernetes `Secret`, and promise to rotate it before it expires.
+
+Inevitably, two things happen:
+- **Silent Expiration**: Manual renewal is forgotten, breaking internal gRPC, OIDC, or Ingress endpoints overnight.
+- **Unbounded Compromise Window**: If a private key leaks from a container or backup, a 365-day certificate remains valid for months without complex CRL/OCSP infrastructure.
+
+The antidote is **short-lived certificates (24 hours)** issued and renewed automatically by `cert-manager` backed by an internal `step-ca` instance.
+
+---
+
+## 2. Automated 24-Hour Internal PKI Architecture
+
+![Automated 24-Hour Internal PKI with Step-CA and cert-manager](/_emdash/api/media/file/diag-internal-pki-step-ca-cert-manager-24h-certificate-rotation.png)
+
+In this architecture:
+1. **`step-ca` (Internal CA)** runs inside a dedicated `pki` namespace backed by PostgreSQL (`CNPG`) for certificate serial tracking and an encrypted JWK provisioner.
+2. **`step-issuer` / `ClusterIssuer`** connects `cert-manager` to `step-ca` using the JWK provisioner key stored in a Kubernetes `Secret`.
+3. **Application `Certificate` resources** request `duration: 24h` and `renewBefore: 8h`—meaning every internal TLS certificate rotates automatically every **16 hours** with zero human intervention.
+
+---
+
+## 3. Declarative Configuration
+
+### 3.1 ClusterIssuer & Short-Lived Certificate Spec
+Every internal service (`*.example.internal`) simply declares a `Certificate` referencing the internal `ClusterIssuer`:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: app-internal-tls
+  namespace: web-prod
+spec:
+  secretName: app-internal-tls-secret
+  duration: 24h
+  renewBefore: 8h
+  issuerRef:
+    name: step-ca-issuer
+    kind: ClusterIssuer
+  dnsNames:
+    - app.example.internal
+```
+
+### 3.2 Operational Invariants for Safe Rotation
+1. **Sync the Provisioner JWK via IaC**: If `step-ca`'s `ca.json` JWK key is regenerated during a DB reset, `cert-manager`'s `step-ca-provisioner-password` `Secret` must be synchronized atomically; otherwise `cert-manager` fails with `provisioner not found` or `invalid JWK`.
+2. **Distribute the Root CA Globally**: Pair `step-ca` with `trust-manager` (`Bundle` CRD) so every namespace automatically receives the internal Root CA `ConfigMap` for pod-to-pod TLS verification.
+3. **Never Bypass `cert-manager` with Manual `step` CLI Secrets**: Keep all Ingress and mTLS secrets owned by `Certificate` CRs so `kubectl get certificates -A` gives a single source of truth for expiration and `Ready` status.
+
+---
+
+## 4. Key Takeaways
+
+1. **Make 24-hour lifetimes the default**: Short-lived certificates turn key revocation from an emergency into a non-event—every leaf cert expires within a single day.
+2. **Automate both issuance and trust distribution**: `step-ca` + `cert-manager` handles leaf rotation, while `trust-manager` ensures workloads trust the internal Root CA without custom Docker images.
+3. **Verify rotation health continuously**: Alert on `certmanager_certificate_ready_status == 0` rather than waiting for expiration, catching provisioner mismatches 8 hours before any certificate expires.
+"""
     }
 }
 
