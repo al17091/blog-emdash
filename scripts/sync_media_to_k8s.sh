@@ -13,21 +13,36 @@ if [[ ! -f "$MANIFEST" ]]; then
   exit 1
 fi
 
-APP_POD="$(docker exec "$WS" kubectl get pods -n "$NS" -l app=blog-emdash -o jsonpath='{.items[0].metadata.name}')"
-DB_POD="$(docker exec "$WS" kubectl get pods -n "$NS" -l cnpg.io/instanceRole=primary -o jsonpath='{.items[0].metadata.name}')"
+if [[ "$NS" == "blog" ]]; then
+  BUCKET="emdash-media"
+else
+  BUCKET="emdash-media-stg"
+fi
 
-if [[ -z "$APP_POD" || -z "$DB_POD" ]]; then
-  echo "Error: Could not resolve app/db pod in namespace $NS" >&2
+DB_POD="$(docker exec "$WS" kubectl get pods -n "$NS" -l cnpg.io/instanceRole=primary -o jsonpath='{.items[0].metadata.name}')"
+if [[ -z "$DB_POD" ]]; then
+  echo "Error: Could not resolve DB pod in namespace $NS" >&2
   exit 1
 fi
 
-echo "Syncing media to namespace=$NS app_pod=$APP_POD db_pod=$DB_POD"
+echo "Syncing media to namespace=$NS bucket=s3://$BUCKET db_pod=$DB_POD"
 
-# 1. Stream all generated files into persistent /data/uploads on PVC
+# 1. Stream all generated files into MinIO bucket via aws-cli inside workspace container
 tar -C "$GEN_DIR" -cf - --exclude='manifest.json' . \
-  | docker exec -i "$WS" kubectl exec -i -n "$NS" "$APP_POD" -- tar -xf - -C /data/uploads
-
-docker exec "$WS" kubectl exec -n "$NS" "$APP_POD" -- sh -c 'chmod 644 /data/uploads/thumb-* /data/uploads/diag-*'
+  | docker exec -i "$WS" bash -c "
+    set -euo pipefail
+    export AWS_ACCESS_KEY_ID=\$(kubectl get secret -n minio minio-creds -o jsonpath='{.data.MINIO_ROOT_USER}' | base64 -d)
+    export AWS_SECRET_ACCESS_KEY=\$(kubectl get secret -n minio minio-creds -o jsonpath='{.data.MINIO_ROOT_PASSWORD}' | base64 -d)
+    export AWS_DEFAULT_REGION=us-east-1
+    rm -rf /tmp/emdash-media-sync && mkdir -p /tmp/emdash-media-sync
+    tar -xf - -C /tmp/emdash-media-sync
+    kubectl port-forward -n minio svc/minio 19001:9000 >/tmp/pf-emdash-sync.log 2>&1 &
+    PF_PID=\$!
+    trap 'kill \$PF_PID 2>/dev/null || true; rm -rf /tmp/emdash-media-sync' EXIT
+    sleep 2
+    aws --endpoint-url http://127.0.0.1:19001 s3 cp /tmp/emdash-media-sync s3://$BUCKET/ --recursive >/dev/null
+    echo \"MinIO s3://$BUCKET object count: \$(aws --endpoint-url http://127.0.0.1:19001 s3 ls s3://$BUCKET/ | wc -l)\"
+  "
 
 # 2. Idempotently upsert all 41 records into PostgreSQL media table
 python3 - "$MANIFEST" <<'PY' | docker exec -i "$WS" kubectl exec -i -n "$NS" "$DB_POD" -c postgres -- psql -v ON_ERROR_STOP=1 -U postgres -d app
@@ -58,4 +73,4 @@ ON CONFLICT (id) DO UPDATE SET
 print("COMMIT;")
 PY
 
-echo "Synced ${MANIFEST} items to $NS (/data/uploads + media table)."
+echo "Synced ${MANIFEST} items to $NS (s3://$BUCKET + media table)."
