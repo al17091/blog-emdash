@@ -2,7 +2,7 @@
 name: git-workflow
 description: >-
   Git operations runbook and quality gate standards for lab-infra. Covers branch lifecycle (develop vs main),
-  PR merge commit policy, pre-push CI verification inside the workspace container, and host signing key requirements.
+  PR merge commit policy, pre-push CI verification inside the workspace container, and container-based AI SSH/signing key rules.
 ---
 
 # Git Workflow & Quality Gate Runbook
@@ -25,10 +25,14 @@ This skill defines the branching model, push policy, commit signing requirements
 - Pushing to working branches (such as `develop`, `feat/*`, `fix/*`) is **permitted and encouraged** once local work is completed and verified against local CI checks.
 - Changes should be staged and committed incrementally with clean Conventional Commits messages.
 
-### 1.3 Host-Side Commit Signing Rule
+### 1.3 Container-Side AI Signing & SSH Key Boundary
 > [!CRITICAL]
-> **Always execute `git commit` and `git push` on the host machine**, NOT inside the `workspace` container.  
-> Commits executed inside the container will lack host-level SSH/GPG signing keys and fail signature verification.
+> **AI agents must execute `git commit`, `git tag`, and `git push` inside the `lab-infra-workspace-1` container** (via `docker exec lab-infra-workspace-1 git ...`), NOT on the host machine.  
+> Host-side Git operations trigger interactive 1Password approval prompts, which block autonomous AI workflows. Human manual operations on the host continue to use 1Password as usual.
+
+Container SSH & Git signing configuration (persisted in the `ssh-data` volume at `/home/vscode/.ssh/`):
+- **GitHub (`Host github.com`)**: Uses `/home/vscode/.ssh/id_ed25519_ai_agent` (passphrase-less, `IdentityAgent none`) for both SSH authentication (`git push`) and commit/tag signing (`GIT_CONFIG_GLOBAL=/home/vscode/.ssh/gitconfig`).
+- **Infrastructure / Ansible (`Host *`)**: Uses `/home/vscode/.ssh/id_ed25519` (passphrase-less, `IdentityAgent none`) for headless SSH access to local-segment lab nodes without 1Password prompts.
 
 ---
 
@@ -71,7 +75,7 @@ docker compose exec workspace python3 scripts/smoke_test_playbooks.py
 > [!CRITICAL]
 > **1. CI Gate Invariant**: NEVER merge a PR before all GitHub Actions CI checks have completed successfully (100% green).  
 > **2. PR Audit History Invariant**: Always merge PRs using a **merge commit** (`gh pr merge --merge`). NEVER squash or rebase when promoting from `develop` to `main`, in order to preserve release boundary history and rollback points.  
-> **3. Signed Host Commits**: Always sign Git commits and tags with `-S` / `-s` on the host machine.
+> **3. Signed Commits**: Always sign Git commits and tags (`commit.gpgsign = true` / `tag.gpgsign = true`). AI agents sign inside `lab-infra-workspace-1` using the container signing key; humans sign on the host via 1Password.
 
 ---
 
@@ -86,9 +90,9 @@ docker exec lab-infra-workspace-1 gh <subcommand> --repo <owner/repo>
 ### 3.3 End-to-End Promotion & Release Procedure
 
 #### Step 1: Push Local Work to `origin/develop`
-Ensure local pre-push checks pass, then push the host-signed commits:
+Ensure local pre-push checks pass, then push the signed commits from inside the workspace container:
 ```bash
-git push origin develop
+docker exec lab-infra-workspace-1 git push origin develop
 ```
 
 #### Step 2: Open Pull Request via `gh`
