@@ -1485,6 +1485,98 @@ spec:
 2. **Automate both issuance and trust distribution**: `step-ca` + `cert-manager` handles leaf rotation, while `trust-manager` ensures workloads trust the internal Root CA without custom Docker images.
 3. **Verify rotation health continuously**: Alert on `certmanager_certificate_ready_status == 0` rather than waiting for expiration, catching provisioner mismatches 8 hours before any certificate expires.
 """
+    },
+    "longhorn-csi-49k-bind-mount-leak-enospc-postmortem": {
+        "title": "Post-Mortem: When 49,152 Stale CSI Bind Mounts Caused ENOSPC With 1.3 TB Free",
+        "excerpt": "A KubeVirt Raw Block Device unmount failure triggered a CSI bind-mount loop that leaked 49,152 entries in /proc/mounts, bloated Longhorn Manager to 11.3 GB RAM, and broke containerd overlayfs with ENOSPC despite 1.3 TB of free disk.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["kubernetes", "security"]
+        },
+        "markdown": """## 1. Incident Overview: `No space left on device` With 1.3 TB Free
+
+During a routine check, internal HTTPS endpoints stopped responding and `k3s.service` entered a permanent `activating (start)` crash loop on the primary control-plane node (`ctrl-01`).
+
+Inspecting `journalctl -u k3s` revealed a baffling `containerd` startup error:
+
+```text
+failed to create io.containerd.snapshotter.v1.overlayfs service:
+failed to mount overlay for snapshot "overlayfs-invalid-check": err: no space left on device
+```
+
+Yet checking physical capacity showed **1.3 TB of free disk space** (`df -h`) and **960 million free inodes** (`df -i`). The node was not out of disk—it was out of Linux kernel mount table capacity.
+
+---
+
+## 2. Root Cause Chain: Raw Block EBUSY -> Bind-Mount Storm -> Kernel ENOSPC
+
+![49,152 CSI Bind-Mount Leak and ENOSPC Failure Chain](/_emdash/api/media/file/diag-longhorn-csi-49k-bind-mount-leak-enospc-postmortem.png)
+
+1. **KubeVirt Raw Block Unmount Failure (`EBUSY`)**: When a KubeVirt VM using a Longhorn `VolumeMode: Block` PVC restarted, the CSI node plugin failed to remove the staging target with `device or resource busy`.
+2. **Kubelet Retry Loop Stack-Mounting**: On every Kubelet reconciliation retry, the CSI driver executed `mount --bind` on top of the uncleaned target path without detecting the existing bind mount.
+3. **49,152 Duplicate `/proc/mounts` Entries**: Three CSI paths (`staging`, `publish`, and `/dev/` block device paths) accumulated **16,384 duplicate mounts each**—totaling **49,152 stale mounts** on a host whose normal `/proc/mounts` count is ~750.
+4. **Longhorn Manager 11.3 GB Memory Leak + Kernel Limit**: Scanning nearly 50,000 mounts and reconciliation errors pushed `longhorn-manager` to **11.3 GB RAM**, while Linux hit kernel mount/propagation limits and rejected new `overlayfs` mounts with `ENOSPC`.
+
+---
+
+## 3. Recovery & Permanent Guardrails
+
+### 3.1 Emergency Recovery
+1. Stop `k3s` on the affected node and lazy-unmount (`umount -l`) the recursive CSI `volumeDevices` paths until `/proc/mounts` returns below 1,000 lines.
+2. Restart `k3s.service` so `containerd` `overlayfs` initializes cleanly.
+
+### 3.2 Permanent Recurrence Prevention
+- **Mount-Table Leak Alerting**: Monitor `node_filesystem_mount_count` (or `/proc/mounts` line count) in Prometheus and fire an alert if any node exceeds **2,000 mounts**.
+- **Explicit Memory Caps**: Bound `longhorn-manager` (`1Gi`) so a CSI reconciliation storm cannot OOM-kill `etcd` or `kube-apiserver` on the same node.
+- **Throttled Engine Upgrades**: Keep `concurrent-automatic-engine-upgrade-per-node-limit: "1"` so Longhorn never detaches/reattaches multiple VM block devices simultaneously.
+"""
+    },
+    "gitops-image-delivery-argocd-image-updater-semver": {
+        "title": "Eliminating CI Race ImagePullBackOff: Unified GitOps Delivery with argocd-image-updater",
+        "excerpt": "Updating Helm chart image tags before CI finishes pushing to GHCR guarantees ImagePullBackOff storms. Here is how standardizing on argocd-image-updater newest-build and strict SemVer RC/GA tags keeps staging and production synchronized.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["development", "infrastructure"],
+            "tag": ["kubernetes", "tools"]
+        },
+        "markdown": """## 1. The Anti-Pattern: Pre-Bumping `values.yaml` Before CI Finishes
+
+A common GitOps trap is committing `image.tag: "0.2.7"` into a Helm chart *before* the container image build pipeline finishes pushing `:0.2.7` to the registry (`GHCR`). ArgoCD syncs the Git commit within seconds, schedules the new Pod, and immediately hits `ImagePullBackOff` while GitHub Actions is still compiling layers.
+
+---
+
+## 2. Tag-Driven Build + `argocd-image-updater` (`newest-build`)
+
+![GitOps Tag-Driven CI Build and argocd-image-updater Flow](/_emdash/api/media/file/diag-gitops-image-delivery-argocd-image-updater-semver.png)
+
+Instead of letting humans or scripts pre-bump tags in Git, we invert the control flow:
+
+1. **Tag Push Triggers Build**: Pushing `vX.Y.Z-rc.1` (staging on `develop`) or `vX.Y.Z` (production on `main`) triggers GitHub Actions to build and push the image to `GHCR`.
+2. **Verified Discovery Only**: `argocd-image-updater` polls `GHCR` using `update-strategy: newest-build` and **only** injects `image.repository` / `image.tag` into the ArgoCD `Application` after the tag actually exists in the registry.
+3. **Strict Environment Regex Isolation**:
+   - **Staging (`develop`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+(-.*)?$` (picks up `-rc.*` / `-preview` tags).
+   - **Production (`main`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+$` (strictly GA SemVer without pre-release suffixes).
+
+---
+
+## 3. Canonical ArgoCD Application Annotations
+
+```yaml
+metadata:
+  annotations:
+    argocd-image-updater.argoproj.io/image-list: my-app=ghcr.io/example-org/web-app
+    argocd-image-updater.argoproj.io/my-app.update-strategy: newest-build
+    argocd-image-updater.argoproj.io/my-app.allow-tags: 'regexp:^v?[0-9]+\.[0-9]+\.[0-9]+$'
+    argocd-image-updater.argoproj.io/my-app.helm.image-name: image.repository
+    argocd-image-updater.argoproj.io/my-app.helm.image-tag: image.tag
+```
+
+### Key Takeaways
+1. **Never commit an unpushed tag** in `values.yaml`—let `argocd-image-updater` resolve verified tags from `GHCR`.
+2. **Avoid the deprecated `latest` strategy**; `newest-build` tracks build timestamps deterministically across pre-release and GA tags.
+3. **Never tag GA (`vX.Y.Z`) on `develop`**—always promote via merge commit (`--merge`) into `main` first.
+"""
     }
 }
 

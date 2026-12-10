@@ -1332,6 +1332,145 @@
             }
           }
         }
+      },
+      {
+        "id": "posts:longhorn-csi-49k-bind-mount-leak-enospc-postmortem",
+        "slug": "longhorn-csi-49k-bind-mount-leak-enospc-postmortem",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "infrastructure"
+          ],
+          "tag": [
+            "kubernetes",
+            "security"
+          ]
+        },
+        "data": {
+          "title": "Post-Mortem: When 49,152 Stale CSI Bind Mounts Caused ENOSPC With 1.3 TB Free",
+          "excerpt": "A KubeVirt Raw Block Device unmount failure triggered a CSI bind-mount loop that leaked 49,152 entries in /proc/mounts, bloated Longhorn Manager to 11.3 GB RAM, and broke containerd overlayfs with ENOSPC despite 1.3 TB of free disk.",
+          "content": "## 1. Incident Overview: `No space left on device` With 1.3 TB Free\n\nDuring a routine check, internal HTTPS endpoints stopped responding and `k3s.service` entered a permanent `activating (start)` crash loop on the primary control-plane node (`ctrl-01`).\n\nInspecting `journalctl -u k3s` revealed a baffling `containerd` startup error:\n\n```text\nfailed to create io.containerd.snapshotter.v1.overlayfs service:\nfailed to mount overlay for snapshot \"overlayfs-invalid-check\": err: no space left on device\n```\n\nYet checking physical capacity showed **1.3 TB of free disk space** (`df -h`) and **960 million free inodes** (`df -i`). The node was not out of disk—it was out of Linux kernel mount table capacity.\n\n---\n\n## 2. Root Cause Chain: Raw Block EBUSY -> Bind-Mount Storm -> Kernel ENOSPC\n\n![49,152 CSI Bind-Mount Leak and ENOSPC Failure Chain](/_emdash/api/media/file/diag-longhorn-csi-49k-bind-mount-leak-enospc-postmortem.png)\n\n1. **KubeVirt Raw Block Unmount Failure (`EBUSY`)**: When a KubeVirt VM using a Longhorn `VolumeMode: Block` PVC restarted, the CSI node plugin failed to remove the staging target with `device or resource busy`.\n2. **Kubelet Retry Loop Stack-Mounting**: On every Kubelet reconciliation retry, the CSI driver executed `mount --bind` on top of the uncleaned target path without detecting the existing bind mount.\n3. **49,152 Duplicate `/proc/mounts` Entries**: Three CSI paths (`staging`, `publish`, and `/dev/` block device paths) accumulated **16,384 duplicate mounts each**—totaling **49,152 stale mounts** on a host whose normal `/proc/mounts` count is ~750.\n4. **Longhorn Manager 11.3 GB Memory Leak + Kernel Limit**: Scanning nearly 50,000 mounts and reconciliation errors pushed `longhorn-manager` to **11.3 GB RAM**, while Linux hit kernel mount/propagation limits and rejected new `overlayfs` mounts with `ENOSPC`.\n\n---\n\n## 3. Recovery & Permanent Guardrails\n\n### 3.1 Emergency Recovery\n1. Stop `k3s` on the affected node and lazy-unmount (`umount -l`) the recursive CSI `volumeDevices` paths until `/proc/mounts` returns below 1,000 lines.\n2. Restart `k3s.service` so `containerd` `overlayfs` initializes cleanly.\n\n### 3.2 Permanent Recurrence Prevention\n- **Mount-Table Leak Alerting**: Monitor `node_filesystem_mount_count` (or `/proc/mounts` line count) in Prometheus and fire an alert if any node exceeds **2,000 mounts**.\n- **Explicit Memory Caps**: Bound `longhorn-manager` (`1Gi`) so a CSI reconciliation storm cannot OOM-kill `etcd` or `kube-apiserver` on the same node.\n- **Throttled Engine Upgrades**: Keep `concurrent-automatic-engine-upgrade-per-node-limit: \"1\"` so Longhorn never detaches/reattaches multiple VM block devices simultaneously.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENG98JGVPG5C2PVRBGSS3GM0",
+            "alt": "Post-Mortem: When 49,152 Stale CSI Bind Mounts Caused ENOSPC With 1.3 TB Free",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-longhorn-csi-49k-bind-mount-leak-enospc-postmortem.png",
+            "meta": {
+              "storageKey": "thumb-longhorn-csi-49k-bind-mount-leak-enospc-postmortem.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:gitops-image-delivery-argocd-image-updater-semver",
+        "slug": "gitops-image-delivery-argocd-image-updater-semver",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "development",
+            "infrastructure"
+          ],
+          "tag": [
+            "kubernetes",
+            "tools"
+          ]
+        },
+        "data": {
+          "title": "Eliminating CI Race ImagePullBackOff: Unified GitOps Delivery with argocd-image-updater",
+          "excerpt": "Updating Helm chart image tags before CI finishes pushing to GHCR guarantees ImagePullBackOff storms. Here is how standardizing on argocd-image-updater newest-build and strict SemVer RC/GA tags keeps staging and production synchronized.",
+          "content": "## 1. The Anti-Pattern: Pre-Bumping `values.yaml` Before CI Finishes\n\nA common GitOps trap is committing `image.tag: \"0.2.7\"` into a Helm chart *before* the container image build pipeline finishes pushing `:0.2.7` to the registry (`GHCR`). ArgoCD syncs the Git commit within seconds, schedules the new Pod, and immediately hits `ImagePullBackOff` while GitHub Actions is still compiling layers.\n\n---\n\n## 2. Tag-Driven Build + `argocd-image-updater` (`newest-build`)\n\n![GitOps Tag-Driven CI Build and argocd-image-updater Flow](/_emdash/api/media/file/diag-gitops-image-delivery-argocd-image-updater-semver.png)\n\nInstead of letting humans or scripts pre-bump tags in Git, we invert the control flow:\n\n1. **Tag Push Triggers Build**: Pushing `vX.Y.Z-rc.1` (staging on `develop`) or `vX.Y.Z` (production on `main`) triggers GitHub Actions to build and push the image to `GHCR`.\n2. **Verified Discovery Only**: `argocd-image-updater` polls `GHCR` using `update-strategy: newest-build` and **only** injects `image.repository` / `image.tag` into the ArgoCD `Application` after the tag actually exists in the registry.\n3. **Strict Environment Regex Isolation**:\n   - **Staging (`develop`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+(-.*)?$` (picks up `-rc.*` / `-preview` tags).\n   - **Production (`main`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+$` (strictly GA SemVer without pre-release suffixes).\n\n---\n\n## 3. Canonical ArgoCD Application Annotations\n\n```yaml\nmetadata:\n  annotations:\n    argocd-image-updater.argoproj.io/image-list: my-app=ghcr.io/example-org/web-app\n    argocd-image-updater.argoproj.io/my-app.update-strategy: newest-build\n    argocd-image-updater.argoproj.io/my-app.allow-tags: 'regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+$'\n    argocd-image-updater.argoproj.io/my-app.helm.image-name: image.repository\n    argocd-image-updater.argoproj.io/my-app.helm.image-tag: image.tag\n```\n\n### Key Takeaways\n1. **Never commit an unpushed tag** in `values.yaml`—let `argocd-image-updater` resolve verified tags from `GHCR`.\n2. **Avoid the deprecated `latest` strategy**; `newest-build` tracks build timestamps deterministically across pre-release and GA tags.\n3. **Never tag GA (`vX.Y.Z`) on `develop`**—always promote via merge commit (`--merge`) into `main` first.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGSBNYTJ974CD9NB3ZVJ4AV",
+            "alt": "Eliminating CI Race ImagePullBackOff: Unified GitOps Delivery with argocd-image-updater",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-gitops-image-delivery-argocd-image-updater-semver.png",
+            "meta": {
+              "storageKey": "thumb-gitops-image-delivery-argocd-image-updater-semver.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:wazuh-siem-cloud-gateway-ssh-bruteforce-detection",
+        "slug": "wazuh-siem-cloud-gateway-ssh-bruteforce-detection",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "security"
+          ],
+          "tag": [
+            "security",
+            "kubernetes"
+          ]
+        },
+        "data": {
+          "title": "Caught by Our Homelab SIEM: Detecting and Stopping an SSH Brute-Force on a Cloud Gateway",
+          "excerpt": "Even when you think cloud firewall rules block port 22, misconfigurations happen. Here is how our Kubernetes-hosted Wazuh SIEM caught a Level 10 SSH brute-force attack on a cloud edge node in real time.",
+          "content": "## 1. The Alert That Shouldn't Have Existed\n\nWhile reviewing daily telemetry in our Kubernetes-hosted **Wazuh SIEM**, a cluster of **Rule Level 10** alerts suddenly fired:\n\n> `sshd: brute force trying to get access to the system. Non existent user.`\n\nThe target host was our cloud edge gateway (`edge-gw-01`), which was supposed to have TCP port 22 closed to the public internet and accessible only over our WireGuard overlay mesh (`100.64.0.0/10`).\n\n---\n\n## 2. How the SIEM Caught What Cloud Firewall Reviews Missed\n\n![Wazuh SIEM Detecting SSH Brute-Force on Cloud Edge Gateway](/_emdash/api/media/file/diag-wazuh-siem-cloud-gateway-ssh-bruteforce-detection.png)\n\n1. **Continuous Agent Telemetry**: The `wazuh-agent` running on the cloud gateway streamed `/var/log/auth.log` events over the encrypted WireGuard tunnel directly to `wazuh-manager` inside the home k3s cluster.\n2. **Correlation Rule Trigger**: Within seconds of an automated botnet sweeping `203.0.113.0/24`, Wazuh correlated repeated invalid-user `sshd` failures (`admin`, `ubuntu`, `oracle`, `postgres`) into a Level 10 brute-force alert.\n3. **Root Cause Found Immediately**: Checking the cloud provider's instance firewall showed that a temporary maintenance rule allowing `0.0.0.0/0:22` had been left open. Because key-only authentication (`PasswordAuthentication no`) was enforced, no login succeeded—but without SIEM visibility, the exposed port would have remained unnoticed for months.\n\n---\n\n## 3. Permanent Remediation\n\n- **Restrict SSH to Overlay CIDR Only**: Remove `0.0.0.0/0:22` in both the cloud packet filter and host `ufw`/`nftables`, allowing SSH strictly from `100.64.0.0/10`.\n- **Keep Defense-in-Depth**: Never rely on a single cloud firewall checkbox—pair `PasswordAuthentication no` with centralized `Wazuh` log correlation so any accidental exposure is detected within minutes.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENG9M59V12MFQVSW4PVGSD68",
+            "alt": "Caught by Our Homelab SIEM: Detecting and Stopping an SSH Brute-Force on a Cloud Gateway",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-wazuh-siem-cloud-gateway-ssh-bruteforce-detection.png",
+            "meta": {
+              "storageKey": "thumb-wazuh-siem-cloud-gateway-ssh-bruteforce-detection.png"
+            }
+          }
+        }
+      },
+      {
+        "id": "posts:homelab-miniature-soc-alert-nexus-auto-remediation",
+        "slug": "homelab-miniature-soc-alert-nexus-auto-remediation",
+        "status": "draft",
+        "taxonomies": {
+          "theme": [
+            "engineering"
+          ],
+          "category": [
+            "security",
+            "development"
+          ],
+          "tag": [
+            "security",
+            "kubernetes",
+            "notion"
+          ]
+        },
+        "data": {
+          "title": "Turning a Homelab into a Miniature SOC: Alert Nexus, SIEM Correlation, and Circuit-Broken Auto-Remediation",
+          "excerpt": "Alerts from Prometheus, Wazuh, and CTI feeds are useless if they flood Discord with raw JSON. Here is how Alert Nexus normalizes events into Notion, summarizes incidents, and guards auto-remediation with circuit breakers.",
+          "content": "## 1. Beyond Passive Dashboards: Why a Homelab Needs an Alert Hub\n\nRunning Prometheus `Alertmanager`, `Wazuh` SIEM, and a `CTI` feed side-by-side quickly creates **fragmented alert fatigue**:\n- `Alertmanager` fires infrastructure alerts (`LonghornVolumeDegraded`, `KubeMemoryOvercommit`).\n- `Wazuh` fires security events (`ModSecurity 403`, `sshd` probes, audit anomalies).\n- Auto-remediation controllers attempt restarts or PVC cleanups when workloads wedge.\n\nWithout a central router, every subsystem spams chat webhooks independently with no deduplication, no audit trail, and no circuit breaker.\n\n---\n\n## 2. Alert Nexus & Guarded Auto-Remediation Architecture\n\n![Miniature SOC Architecture: Alert Nexus, Notion Hub & Auto-Remediation](/_emdash/api/media/file/diag-homelab-miniature-soc-alert-nexus-auto-remediation.png)\n\n`Alert Nexus` acts as a unified FastAPI gateway sitting between telemetry sources and human/knowledge sinks:\n\n1. **Normalized Ingestion**: Receives webhooks from `Alertmanager`, `Wazuh`, and `Auto-Remediation` workers, deduplicating noisy bursts.\n2. **Structured Incident Ledger (`Notion`)**: Every significant firing alert or remediation action (`Restarted Keycloak StatefulSet`, `Deleted Stuck CNPG Replica PVC`, `Starting Volume FSCK Repair`) is recorded as a searchable item in a Notion Incident Hub database.\n3. **Circuit-Broken Auto-Remediation**: Automated recovery scripts are bounded by retry limits; if a pod or volume fails repeatedly within a window, the **Circuit Breaker trips** (`[FIRING: CRITICAL] [Auto-Remediation] Circuit Breaker Tripped`), halting automated restarts and escalating to a human operator.\n\n---\n\n## 3. Why Circuit Breakers Matter in Self-Healing Systems\n\nSelf-healing automation without a circuit breaker turns a minor transient error into a **destructive restart storm** (e.g., repeatedly deleting and recreating a replica PVC while a storage node is offline). By pairing `Alert Nexus` incident logging with a hard trip threshold, the cluster handles routine single-fault hiccups automatically while escalating systemic faults cleanly.",
+          "featured_image": {
+            "provider": "local",
+            "id": "01ENGCBZ346X94DN5CGBVZ7BSQ",
+            "alt": "Turning a Homelab into a Miniature SOC: Alert Nexus, SIEM Correlation, and Circuit-Broken Auto-Remediation",
+            "width": 1280,
+            "height": 800,
+            "mimeType": "image/png",
+            "filename": "thumb-homelab-miniature-soc-alert-nexus-auto-remediation.png",
+            "meta": {
+              "storageKey": "thumb-homelab-miniature-soc-alert-nexus-auto-remediation.png"
+            }
+          }
+        }
       }
     ]
   }

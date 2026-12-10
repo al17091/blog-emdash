@@ -732,6 +732,116 @@ def build_all():
         footer="Result: Zero expired-cert outages and a strict 24-hour cryptographic exposure window"
     )
 
+    files["longhorn-csi-49k-bind-mount-leak-enospc-postmortem.svg"] = flow_diagram(
+        "49,152 Stale CSI Bind Mounts -> Kernel ENOSPC Post-Mortem",
+        "How an EBUSY unmount on a Raw Block PVC cascaded into a node-wide containerd failure",
+        [
+            {"title": "1. EBUSY Fail", "badge": "VM", "color": C_AMBER, "arrow_label": "Retry", "lines": [
+                "• Raw Block VM PVC restart",
+                "• CSI NodeStage target busy",
+                "• Unmount aborted (EBUSY)",
+                "• Kubelet retries endlessly",
+            ]},
+            {"title": "2. Mount Storm", "badge": "49K", "color": C_RED, "marker": "arr-red", "arrow_color": C_RED, "arrow_label": "OOM", "lines": [
+                "• CSI stacks mount --bind",
+                "• 16,384x across 3 paths",
+                "• 49,152 /proc/mounts rows",
+                "• Longhorn Mgr hits 11.3GB",
+            ]},
+            {"title": "3. ENOSPC", "badge": "DOWN", "color": C_RED, "marker": "arr-red", "arrow_color": C_RED, "arrow_label": "Fix", "lines": [
+                "• Kernel mount limit hit",
+                "• overlayfs rejects start",
+                "• k3s stuck activating",
+                "• 1.3 TB disk still free",
+            ]},
+            {"title": "4. Guardrail", "badge": "SAFE", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• umount -l cleanup",
+                "• Alert > 2,000 mounts",
+                "• longhorn-mgr cap: 1Gi",
+                "• Engine upgrade limit: 1",
+            ]},
+        ],
+        footer="Lesson: Monitor /proc/mounts count and cap CSI manager memory to isolate block storms"
+    )
+
+    files["gitops-image-delivery-argocd-image-updater-semver.svg"] = flow_diagram(
+        "Tag-Driven GitOps Image Delivery (Zero CI Race)",
+        "Decoupling Git commits from GHCR image availability via argocd-image-updater newest-build",
+        [
+            {"title": "1. Tag Push", "badge": "GIT", "color": C_CYAN, "arrow_label": "CI/CD", "lines": [
+                "• develop: vX.Y.Z-rc.1",
+                "• main: vX.Y.Z (GA only)",
+                "• Never pre-bump values",
+                "• Signed tag triggers CD",
+            ]},
+            {"title": "2. GHCR Push", "badge": "BUILD", "color": C_INDIGO, "marker": "arr-indigo", "arrow_color": C_INDIGO, "arrow_label": "Poll", "lines": [
+                "• GitHub Actions builds",
+                "• Pushes verified digest",
+                "• SemVer + latest metadata",
+                "• Image ready in registry",
+            ]},
+            {"title": "3. Updater", "badge": "SYNC", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Strategy: newest-build",
+                "• Regex isolates STG/PROD",
+                "• Injects verified tag",
+                "• Zero ImagePullBackOff",
+            ]},
+        ],
+        footer="Invariant: ArgoCD only deploys container tags verified to exist in GHCR"
+    )
+
+    files["wazuh-siem-cloud-gateway-ssh-bruteforce-detection.svg"] = flow_diagram(
+        "Wazuh SIEM Detection of Cloud Edge SSH Brute-Force",
+        "Cross-cloud log correlation over WireGuard catches exposed firewall rules within seconds",
+        [
+            {"title": "1. Edge Probe", "badge": "SCAN", "color": C_RED, "marker": "arr-red", "arrow_color": C_RED, "arrow_label": "auth.log", "lines": [
+                "• Botnet sweeps TCP/22",
+                "• Leftover 0.0.0.0/0 rule",
+                "• Key-only auth holds line",
+                "• Invalid-user sshd logs",
+            ]},
+            {"title": "2. Wazuh SIEM", "badge": "DETECT", "color": C_AMBER, "marker": "arr-amber", "arrow_color": C_AMBER, "arrow_label": "Alert", "lines": [
+                "• Agent ships via WireGuard",
+                "• Level 10 rule correlated",
+                "• Instant operator alert",
+                "• Zero blind-spot exposure",
+            ]},
+            {"title": "3. Lock Down", "badge": "FIXED", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Drop 0.0.0.0/0:22 rule",
+                "• Restrict to 100.64.0.0/10",
+                "• Host UFW + Cloud FW sync",
+                "• Continuous audit active",
+            ]},
+        ],
+        footer="Result: Centralized SIEM turns accidental cloud firewall drift into an immediate, low-impact fix"
+    )
+
+    files["homelab-miniature-soc-alert-nexus-auto-remediation.svg"] = flow_diagram(
+        "Miniature SOC: Alert Nexus & Circuit-Broken Auto-Remediation",
+        "Normalizing Prometheus, Wazuh, and recovery events into Notion with safe retry bounds",
+        [
+            {"title": "1. Telemetry", "badge": "SRC", "color": C_CYAN, "arrow_label": "Hook", "lines": [
+                "• Alertmanager HA (k8s)",
+                "• Wazuh SIEM (WAF/OS)",
+                "• Self-healing watchdogs",
+                "• CTI feed triggers",
+            ]},
+            {"title": "2. Alert Nexus", "badge": "HUB", "color": C_INDIGO, "marker": "arr-indigo", "arrow_color": C_INDIGO, "arrow_label": "Route", "lines": [
+                "• FastAPI deduplication",
+                "• Severity normalization",
+                "• Notion Incident DB sync",
+                "• Concise Discord digest",
+            ]},
+            {"title": "3. Guardrails", "badge": "SAFE", "color": C_AMBER, "marker": "arr-amber", "arrow_color": C_AMBER, "lines": [
+                "• Bounded auto-restarts",
+                "• Circuit Breaker trips",
+                "• Halts PVC/pod loops",
+                "• Escalates to operator",
+            ]},
+        ],
+        footer="Result: Routine single-fault recovery is automated while systemic loops halt safely"
+    )
+
     thumbs = {
         "traefik-v3-coraza-wasm-segv-troubleshooting": thumbnail_svg(
             "Security / WAF",
@@ -872,6 +982,34 @@ def build_all():
             "Automated short-lived certificates with step-ca and cert-manager",
             ["step-ca", "cert-manager", "pki"],
             C_GREEN, "shield"
+        ),
+        "longhorn-csi-49k-bind-mount-leak-enospc-postmortem": thumbnail_svg(
+            "Postmortem / Storage",
+            ["49,152 Stale Mounts", "and Kernel ENOSPC", "With 1.3 TB Free"],
+            "Debugging a KubeVirt Raw Block CSI bind-mount loop and OOM",
+            ["longhorn", "kubevirt", "postmortem"],
+            C_RED, "stack"
+        ),
+        "gitops-image-delivery-argocd-image-updater-semver": thumbnail_svg(
+            "GitOps / Delivery",
+            ["Zero-Race GitOps", "with argocd-image-", "updater & SemVer"],
+            "Decoupling Helm chart syncs from GHCR build timing",
+            ["argocd", "gitops", "semver"],
+            C_CYAN, "pulse"
+        ),
+        "wazuh-siem-cloud-gateway-ssh-bruteforce-detection": thumbnail_svg(
+            "SIEM / Incident",
+            ["Catching an Edge", "SSH Brute-Force", "via Homelab SIEM"],
+            "Cross-cloud Wazuh log correlation over WireGuard tunnels",
+            ["wazuh", "siem", "ssh"],
+            C_AMBER, "shield"
+        ),
+        "homelab-miniature-soc-alert-nexus-auto-remediation": thumbnail_svg(
+            "SecOps / Platform",
+            ["Miniature SOC:", "Alert Nexus & Safe", "Auto-Remediation"],
+            "Normalizing alerts to Notion with circuit-broken recovery",
+            ["alert-nexus", "notion", "secops"],
+            C_INDIGO, "pulse"
         ),
     }
 

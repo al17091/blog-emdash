@@ -1707,6 +1707,76 @@ Once a request passes both the `Host` check and the `X-Edge-Secret` check, we kn
 2. **Dramatic Alert Noise Reduction**: Raw-IP port/path probes vanish from critical SIEM dashboards while remaining searchable in archive logs.
 3. **Clear Incident Signal**: Every `403` alert in the security hub represents a real domain-targeted payload that actually reached the WAF rule engine.
 """
+    },
+    "wazuh-siem-cloud-gateway-ssh-bruteforce-detection": {
+        "title": "Caught by Our Homelab SIEM: Detecting and Stopping an SSH Brute-Force on a Cloud Gateway",
+        "excerpt": "Even when you think cloud firewall rules block port 22, misconfigurations happen. Here is how our Kubernetes-hosted Wazuh SIEM caught a Level 10 SSH brute-force attack on a cloud edge node in real time.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security"],
+            "tag": ["security", "kubernetes"]
+        },
+        "markdown": """## 1. The Alert That Shouldn't Have Existed
+
+While reviewing daily telemetry in our Kubernetes-hosted **Wazuh SIEM**, a cluster of **Rule Level 10** alerts suddenly fired:
+
+> `sshd: brute force trying to get access to the system. Non existent user.`
+
+The target host was our cloud edge gateway (`edge-gw-01`), which was supposed to have TCP port 22 closed to the public internet and accessible only over our WireGuard overlay mesh (`100.64.0.0/10`).
+
+---
+
+## 2. How the SIEM Caught What Cloud Firewall Reviews Missed
+
+![Wazuh SIEM Detecting SSH Brute-Force on Cloud Edge Gateway](/_emdash/api/media/file/diag-wazuh-siem-cloud-gateway-ssh-bruteforce-detection.png)
+
+1. **Continuous Agent Telemetry**: The `wazuh-agent` running on the cloud gateway streamed `/var/log/auth.log` events over the encrypted WireGuard tunnel directly to `wazuh-manager` inside the home k3s cluster.
+2. **Correlation Rule Trigger**: Within seconds of an automated botnet sweeping `203.0.113.0/24`, Wazuh correlated repeated invalid-user `sshd` failures (`admin`, `ubuntu`, `oracle`, `postgres`) into a Level 10 brute-force alert.
+3. **Root Cause Found Immediately**: Checking the cloud provider's instance firewall showed that a temporary maintenance rule allowing `0.0.0.0/0:22` had been left open. Because key-only authentication (`PasswordAuthentication no`) was enforced, no login succeeded—but without SIEM visibility, the exposed port would have remained unnoticed for months.
+
+---
+
+## 3. Permanent Remediation
+
+- **Restrict SSH to Overlay CIDR Only**: Remove `0.0.0.0/0:22` in both the cloud packet filter and host `ufw`/`nftables`, allowing SSH strictly from `100.64.0.0/10`.
+- **Keep Defense-in-Depth**: Never rely on a single cloud firewall checkbox—pair `PasswordAuthentication no` with centralized `Wazuh` log correlation so any accidental exposure is detected within minutes.
+"""
+    },
+    "homelab-miniature-soc-alert-nexus-auto-remediation": {
+        "title": "Turning a Homelab into a Miniature SOC: Alert Nexus, SIEM Correlation, and Circuit-Broken Auto-Remediation",
+        "excerpt": "Alerts from Prometheus, Wazuh, and CTI feeds are useless if they flood Discord with raw JSON. Here is how Alert Nexus normalizes events into Notion, summarizes incidents, and guards auto-remediation with circuit breakers.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "development"],
+            "tag": ["security", "kubernetes", "notion"]
+        },
+        "markdown": """## 1. Beyond Passive Dashboards: Why a Homelab Needs an Alert Hub
+
+Running Prometheus `Alertmanager`, `Wazuh` SIEM, and a `CTI` feed side-by-side quickly creates **fragmented alert fatigue**:
+- `Alertmanager` fires infrastructure alerts (`LonghornVolumeDegraded`, `KubeMemoryOvercommit`).
+- `Wazuh` fires security events (`ModSecurity 403`, `sshd` probes, audit anomalies).
+- Auto-remediation controllers attempt restarts or PVC cleanups when workloads wedge.
+
+Without a central router, every subsystem spams chat webhooks independently with no deduplication, no audit trail, and no circuit breaker.
+
+---
+
+## 2. Alert Nexus & Guarded Auto-Remediation Architecture
+
+![Miniature SOC Architecture: Alert Nexus, Notion Hub & Auto-Remediation](/_emdash/api/media/file/diag-homelab-miniature-soc-alert-nexus-auto-remediation.png)
+
+`Alert Nexus` acts as a unified FastAPI gateway sitting between telemetry sources and human/knowledge sinks:
+
+1. **Normalized Ingestion**: Receives webhooks from `Alertmanager`, `Wazuh`, and `Auto-Remediation` workers, deduplicating noisy bursts.
+2. **Structured Incident Ledger (`Notion`)**: Every significant firing alert or remediation action (`Restarted Keycloak StatefulSet`, `Deleted Stuck CNPG Replica PVC`, `Starting Volume FSCK Repair`) is recorded as a searchable item in a Notion Incident Hub database.
+3. **Circuit-Broken Auto-Remediation**: Automated recovery scripts are bounded by retry limits; if a pod or volume fails repeatedly within a window, the **Circuit Breaker trips** (`[FIRING: CRITICAL] [Auto-Remediation] Circuit Breaker Tripped`), halting automated restarts and escalating to a human operator.
+
+---
+
+## 3. Why Circuit Breakers Matter in Self-Healing Systems
+
+Self-healing automation without a circuit breaker turns a minor transient error into a **destructive restart storm** (e.g., repeatedly deleting and recreating a replica PVC while a storage node is offline). By pairing `Alert Nexus` incident logging with a hard trip threshold, the cluster handles routine single-fault hiccups automatically while escalating systemic faults cleanly.
+"""
     }
 }
 
