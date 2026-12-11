@@ -174,52 +174,54 @@ kubectl exec -n blog-stg $PRIMARY -c postgres -- psql -U postgres -d app -c "
 
 ---
 
-## 8. Production Promotion & GitHub Workflow
+## 8. Production Promotion & GitHub Workflow (Two-Track Model)
 
-When promoting verified articles or feature updates from staging/develop to production:
+Content updates and application code releases are **strictly separated** so adding or editing articles never triggers unnecessary Docker image builds, version tags, or Pod restarts.
 
 ### 8.1 Invariants
-- **Host-Signed Commits**: Always execute `git commit -S` and `git tag -s` on the host machine.
-- **CI Gate**: Strictly wait for `CI (Test & Scan)` to complete successfully before merging.
-- **PR Audit History**: Always merge via GitHub PR using a **merge commit** (`--merge`). Never squash or rebase when promoting to `main`.
-- **Anonymization Invariant**: Verify all internal domains and AWS resource IDs are sanitized before publishing.
+- **Signing Boundary**: AI agents execute `git commit -S`, `git tag -s`, and `git push` inside `lab-infra-workspace-1` (`/projects/blog-emdash`); humans sign on the host via 1Password.
+- **CI Gate**: Wait for the relevant workflow (`Content Check` for Track A, `CI (Test & Scan)` for Track B) to complete green before merging.
+- **PR Audit History**: Always merge via GitHub PR using a **merge commit** (`--merge`). Never squash or rebase when promoting `develop -> main`.
+- **Anonymization Invariant**: Verify all internal domains, hostnames, IPs, and AWS resource IDs are sanitized before publishing.
 
-### 8.2 GitHub Release Runbook via `gh` CLI:
+### 8.2 Track A — Content-Only Promotion (`seed/`, `scripts/articles_*.py`, Diagrams)
+> [!NOTE]
+> **NO `vX.Y.Z` tag, NO Docker image build (`cd.yml`), and NO Pod restart.**  
+> EmDash serves articles and media dynamically from PostgreSQL (`ec_posts`) and MinIO (`emdash-media`).
+
 ```bash
-# 1. Commit and push changes on develop
-git add seed/seed.json src/
-git commit -S -m "chore(content): publish verified articles"
-git push origin develop
+# 1. Sync rasterized media to production MinIO & DB (from host)
+./scripts/sync_media_to_k8s.sh blog
 
-# 2. Create Pull Request using gh CLI
-docker exec lab-infra-workspace-1 gh pr create \
-  --repo al17091/blog-emdash \
-  --base main \
-  --head develop \
-  --title "release: <brief title>" \
-  --body "## Summary\n\n<details>"
+# 2. Sync seed/seed.json to production EmDash Pod (preserving existing published posts)
+POD=$(docker exec lab-infra-workspace-1 kubectl get pod -n blog -l app=blog-emdash -o jsonpath='{.items[0].metadata.name}')
+docker cp seed/seed.json lab-infra-workspace-1:/tmp/seed.json
+docker exec lab-infra-workspace-1 kubectl cp /tmp/seed.json "blog/$POD:/app/seed/seed.json"
+docker exec lab-infra-workspace-1 rm -f /tmp/seed.json
+docker exec lab-infra-workspace-1 kubectl exec -n blog "$POD" -- node scripts/emdash-seed.mjs --on-conflict skip
+# Publish target drafts via Admin UI (https://blog.lab.internal/_emdash/admin) or SQL
 
-# 3. Wait for CI to pass
-docker exec lab-infra-workspace-1 gh run list --repo al17091/blog-emdash --limit 3
-docker exec lab-infra-workspace-1 gh run watch <RUN_ID> --repo al17091/blog-emdash --exit-status
-docker exec lab-infra-workspace-1 gh pr checks <PR_NUM> --repo al17091/blog-emdash
+# 3. Record content in Git (develop -> main PR via fast content-check CI; NO tag!)
+docker exec lab-infra-workspace-1 bash -lc 'cd /projects/blog-emdash && git add seed/seed.json scripts/ && git commit -S -m "content: publish verified articles" && git push origin develop'
+docker exec lab-infra-workspace-1 gh pr create --repo al17091/blog-emdash --base main --head develop --title "content: publish verified articles" --body "Content-only update (no image release)."
+docker exec lab-infra-workspace-1 gh pr checks <PR_NUM> --repo al17091/blog-emdash --watch
+docker exec lab-infra-workspace-1 gh pr merge <PR_NUM> --merge --repo al17091/blog-emdash
+```
 
-# 4. Merge via merge commit (preserving PR audit trail)
+### 8.3 Track B — Application / Code Release (`src/`, `package.json`, `astro.config.mjs`, `Dockerfile`)
+Use Track B **only** when application code, dependencies, or container configuration change:
+
+```bash
+# 1. Commit & push on develop, open PR, wait for full CI (test-and-lint, security-scan, dast-scan), and merge --merge
+docker exec lab-infra-workspace-1 bash -lc 'cd /projects/blog-emdash && git push origin develop'
+docker exec lab-infra-workspace-1 gh pr create --repo al17091/blog-emdash --base main --head develop --title "release: vX.Y.Z" --body "## Summary\n\n<details>"
+docker exec lab-infra-workspace-1 gh pr checks <PR_NUM> --repo al17091/blog-emdash --watch
 docker exec lab-infra-workspace-1 gh pr merge <PR_NUM> --merge --repo al17091/blog-emdash
 
-# 5. Tag release for CD build & push
-git checkout main
-git pull origin main
-git tag -s vX.Y.Z -m "Release vX.Y.Z"
-git push origin vX.Y.Z
+# 2. Tag signed release on main -> triggers CD (Build & Push Image) + ArgoCD Image Updater
+docker exec lab-infra-workspace-1 bash -lc 'cd /projects/blog-emdash && git checkout main && git pull origin main && git tag -s vX.Y.Z -m "Release vX.Y.Z" && git push origin vX.Y.Z && git checkout develop'
 
-# 6. Apply seed update to production database
-POD=$(kubectl get pod -n blog -l app=blog-emdash -o jsonpath='{.items[0].metadata.name}')
-kubectl exec -n blog $POD -- node scripts/emdash-seed.mjs --on-conflict update
-
-# 7. Reconcile develop branch
-git checkout develop
-git pull origin develop
+# 3. Publish canonical GitHub Release after CD finishes
 ```
 
 ---
