@@ -1,0 +1,68 @@
+name: Content Check (Seed & Anonymization)
+
+on:
+  push:
+    branches: [ "main", "develop" ]
+    paths:
+      - 'seed/**'
+      - 'scripts/articles_*.py'
+      - 'scripts/generate_diagrams.py'
+      - 'scripts/apply_all_articles.py'
+  pull_request:
+    branches: [ "main", "develop" ]
+    paths:
+      - 'seed/**'
+      - 'scripts/articles_*.py'
+      - 'scripts/generate_diagrams.py'
+      - 'scripts/apply_all_articles.py'
+
+jobs:
+  validate-content:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate Python article generators and seed anonymization
+        run: |
+          python3 -W error -m py_compile scripts/articles_*.py scripts/generate_diagrams.py scripts/apply_all_articles.py
+          python3 - << 'PY'
+          import json, re, sys
+
+          seed = json.load(open("seed/seed.json", encoding="utf-8"))
+          posts = seed.get("content", {}).get("posts", [])
+          assert posts, "seed.json contains no posts"
+
+          SENSITIVE = [
+              "engineerlab", "lab.internal", "lab.local", "EDMTMX", "195275637149",
+              "truncus", "digginos", "portarius", "ramulus", "foramen", "retis",
+              "al17091", "/home/dapt", "deverticulum", "threat_harvester",
+          ]
+
+          errors = []
+          for p in posts:
+              slug = p.get("slug", "")
+              data = p.get("data", {})
+              title = data.get("title", "")
+              excerpt = data.get("excerpt", "")
+              content = data.get("content", "")
+              if not slug or not title or not excerpt or not content:
+                  errors.append(f"Empty required field in post: {slug!r}")
+              fences = len(re.findall(r'^```', content, flags=re.M))
+              if fences % 2 != 0:
+                  errors.append(f"Unclosed code fence in {slug}: {fences}")
+              blob = json.dumps(p, ensure_ascii=False).lower()
+              hits = [t for t in SENSITIVE if t.lower() in blob]
+              if hits:
+                  errors.append(f"Sensitive leak in {slug}: {hits}")
+
+          if errors:
+              print("FAILED:", "\n".join(errors))
+              sys.exit(1)
+          print(f"✔ Content check passed ({len(posts)} posts validated, 0 leaks).")
+          PY

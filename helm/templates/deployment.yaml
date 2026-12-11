@@ -59,6 +59,10 @@ spec:
             - name: EMDASH_SITE_URL
               value: "https://{{ .Values.ingress.internalHost }}"
             {{- end }}
+            {{- if and .Values.analytics .Values.analytics.umamiWebsiteId }}
+            - name: UMAMI_WEBSITE_ID
+              value: {{ .Values.analytics.umamiWebsiteId | quote }}
+            {{- end }}
             - name: DATABASE_URL
               valueFrom:
                 secretKeyRef:
