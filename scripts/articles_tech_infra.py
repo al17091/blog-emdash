@@ -1120,7 +1120,7 @@ WWWDistribution:
         ResponseHeadersPolicyId: !Ref WWWResponseHeadersPolicy
 ```
 
-### 4.2 Next.js Header Configuration (`threat_harvester/web`)
+### 4.2 Next.js Header Configuration (`apps/web`)
 In `next.config.mjs`, we enforce origin revalidation on SSR documents while leaving webpack/turbopack chunks under immutable caching:
 
 ```javascript
@@ -1261,7 +1261,7 @@ We deployed a baseline `LimitRange` across all 36 active namespaces, set `vm.swa
 | `tempo` / `loki` (`singleBinary` + sidecar) | `3Gi` / `3Gi` | `2Gi` / `1536Mi + 256Mi` | Matches 24h trace / 30d log retention |
 | `keycloak` (`req` / `lim`) | `1500Mi` / `2500Mi` | `768Mi` / `1536Mi` | Actual RSS ~650 MiB |
 | `longhorn-manager` (DaemonSet) | `3Gi` | `1Gi` | Actual RSS ~280 MiB |
-| KubeVirt Router VM (`deverticulum`) | Unbounded (old VMI) | `3Gi` | Explicit Tier-5 cap + `runStrategy: Always` |
+| KubeVirt Tor Proxy VM (`tor-gateway-vm`) | Unbounded (old VMI) | `3Gi` | Explicit Tier-5 cap + `runStrategy: Always` |
 
 ---
 
@@ -1326,8 +1326,8 @@ We scoped **Rule 6b** to `level: Request` exclusively for `pods`, `deployments`,
 """
     },
     "decoupling-observability-storage-local-path-s3-and-etcd-safety": {
-        "title": "Decoupling Observability Storage: Why Prometheus, Loki, and Tempo Should Never Share etcd's Disk Path",
-        "excerpt": "Co-locating high-churn Prometheus TSDB and Loki writes on distributed block storage with etcd causes cascading iSCSI stalls and quorum loss. Here is how separating local-path NVMe, MinIO S3, and Alertmanager HA stabilizes the cluster.",
+        "title": "Decoupling Observability Storage from etcd Disks",
+        "excerpt": "Sharing distributed block storage between Prometheus, Loki, and etcd causes iSCSI stalls. Separate local-path NVMe, MinIO S3, and HA Alertmanager.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["infrastructure"],
@@ -1420,8 +1420,8 @@ Finally, observability resilience is incomplete if your alerting router is a sin
 """
     },
     "internal-pki-step-ca-cert-manager-24h-certificate-rotation": {
-        "title": "Zero-Touch Internal PKI: Automated 24-Hour TLS Rotation with Step-CA and cert-manager",
-        "excerpt": "Long-lived self-signed certificates inevitably expire at the worst possible moment. Here is how to run an automated internal PKI using step-ca and cert-manager to issue and rotate 24-hour TLS certificates across Kubernetes.",
+        "title": "Zero-Touch 24-Hour Internal TLS with Step-CA",
+        "excerpt": "Long-lived self-signed certs expire at the worst moment. Automate 24-hour internal TLS rotation across Kubernetes with step-ca and cert-manager.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["security", "infrastructure"],
@@ -1487,8 +1487,8 @@ spec:
 """
     },
     "longhorn-csi-49k-bind-mount-leak-enospc-postmortem": {
-        "title": "Post-Mortem: When 49,152 Stale CSI Bind Mounts Caused ENOSPC With 1.3 TB Free",
-        "excerpt": "A KubeVirt Raw Block Device unmount failure triggered a CSI bind-mount loop that leaked 49,152 entries in /proc/mounts, bloated Longhorn Manager to 11.3 GB RAM, and broke containerd overlayfs with ENOSPC despite 1.3 TB of free disk.",
+        "title": "Post-Mortem: 49,152 CSI Mounts & Kernel ENOSPC",
+        "excerpt": "A KubeVirt raw block unmount failure leaked 49,152 /proc/mounts entries, bloated Longhorn to 11.3 GB RAM, and broke overlayfs with 1.3 TB disk free.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["infrastructure"],
@@ -1533,8 +1533,8 @@ Yet checking physical capacity showed **1.3 TB of free disk space** (`df -h`) an
 """
     },
     "gitops-image-delivery-argocd-image-updater-semver": {
-        "title": "Eliminating CI Race ImagePullBackOff: Unified GitOps Delivery with argocd-image-updater",
-        "excerpt": "Updating Helm chart image tags before CI finishes pushing to GHCR guarantees ImagePullBackOff storms. Here is how standardizing on argocd-image-updater newest-build and strict SemVer RC/GA tags keeps staging and production synchronized.",
+        "title": "Zero-Race GitOps with argocd-image-updater",
+        "excerpt": "Pre-bumping Helm tags before CI finishes causes ImagePullBackOff storms. Standardize on argocd-image-updater newest-build and strict SemVer tags.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["development", "infrastructure"],
@@ -1567,7 +1567,7 @@ metadata:
   annotations:
     argocd-image-updater.argoproj.io/image-list: my-app=ghcr.io/example-org/web-app
     argocd-image-updater.argoproj.io/my-app.update-strategy: newest-build
-    argocd-image-updater.argoproj.io/my-app.allow-tags: 'regexp:^v?[0-9]+\.[0-9]+\.[0-9]+$'
+    argocd-image-updater.argoproj.io/my-app.allow-tags: 'regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+$'
     argocd-image-updater.argoproj.io/my-app.helm.image-name: image.repository
     argocd-image-updater.argoproj.io/my-app.helm.image-tag: image.tag
 ```
@@ -1579,8 +1579,8 @@ metadata:
 """
     },
     "heterogeneous-k3s-arm64-amd64-placement-memory-governance": {
-        "title": "Scheduling Heterogeneous k3s Clusters: Guarding Constrained ARM64 Nodes and Governing Memory Across 36 Namespaces",
-        "excerpt": "When a 3.8 GiB microSD ARM64 node joins an x86_64 k3s cluster, unguarded DaemonSets and CNPG pods will crash it. Here is how capability nodeSelectors, soft nodeAffinity, and LimitRange defaults keep mixed-arch clusters stable.",
+        "title": "Mixed-Arch k3s Placement & Memory Governance",
+        "excerpt": "Unguarded DaemonSets and CNPG pods crash 3.8 GiB ARM64 nodes. Use capability nodeSelectors, soft nodeAffinity, and LimitRange across 36 namespaces.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["infrastructure"],
@@ -1639,8 +1639,8 @@ affinity:
 """
     },
     "stateless-cms-minio-s3-out-of-image-rasterized-media": {
-        "title": "Making an SSR CMS Truly Stateless: Out-of-Image Sharp Rasterization and MinIO S3 Media Delivery",
-        "excerpt": "Bundling article images inside Docker images bloats builds, while local PVCs pin pods to a single node. Here is how we rasterized SVGs out-of-image with Sharp and migrated EmDash to MinIO S3 for zero-PVC stateless deployments.",
+        "title": "Stateless SSR CMS with MinIO S3 & Sharp Media",
+        "excerpt": "Bundling images bloats Docker builds, while local PVCs pin pods. Rasterize SVGs out-of-image with Sharp and serve media from MinIO S3 statelessly.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["development", "infrastructure"],
@@ -1691,8 +1691,8 @@ And in `src/middleware.ts`, exempting `/_emdash/api/media/file/` from `Cache-Con
 """
     },
     "cnpg-barman-cloud-plugin-migration-sequential-backups": {
-        "title": "Zero-Downtime CloudNativePG Migration to Barman Cloud Plugin v0.16.0 with Sequential Backups",
-        "excerpt": "CloudNativePG deprecated in-tree barmanObjectStore in favor of the Barman Cloud Plugin. Here is how we migrated 11 PostgreSQL clusters without downtime and prevented backup I/O storms with a sequential CronJob orchestrator.",
+        "title": "CNPG Barman Cloud Plugin & Sequential Backups",
+        "excerpt": "Migrate 11 PostgreSQL clusters off deprecated barmanObjectStore to CNPG Barman Cloud Plugin v0.16.0 with zero downtime and sequential backup queues.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["infrastructure"],
@@ -1841,12 +1841,13 @@ Linux `ip rule 9` routes `fwmark 0x200/0xf00` to `table 2004` (`local default de
 **Fix**: Set `net.ipv4.conf.all.accept_local = 1` and `net.ipv4.conf.default.accept_local = 1` (plus existing interfaces).
 
 ### Trap 2: External Tailscale `SYN-RECV` Hang (`src_valid_mark=1` + `tailscale0.rp_filter=1`)
-Even after setting `accept_local = 1` on every interface—including `tailscale0`—external requests from `100.64.0.10` to `100.64.0.20:443` still hung in `SYN-RECV`:
+Even after setting `accept_local = 1` on every interface—including `tailscale0`—external requests from `edge-gw-01` (`100.64.0.10`) or `workstation` (`100.64.0.30`) to `100.64.0.20:443` still hung in `SYN-RECV`:
 
 ```bash
 $ ss -tnp state syn-recv
 Recv-Q Send-Q Local Address:Port Peer Address:Port
-0      0         100.64.0.20:443  100.64.0.30:44270
+0      0         100.64.0.20:443  100.64.0.10:51422   # edge-gw-01
+0      0         100.64.0.20:443  100.64.0.30:44270   # workstation
 
 $ ip route get 100.64.0.20 from 100.64.0.10 iif tailscale0 mark 0x200
 RTNETLINK answers: Invalid argument
@@ -1877,6 +1878,8 @@ net.ipv4.conf.all.rp_filter = 0
 net.ipv4.conf.default.rp_filter = 2
 ```
 
+Because `tailscale0` can be recreated after `systemd-sysctl` runs at boot, our systemd helper (`cilium-tailscale-vxlan-rule.sh`) also enforces `tailscale0/accept_local = 1` and `tailscale0/rp_filter = 2` on startup/restart.
+
 Immediately after `sysctl -w net.ipv4.conf.tailscale0.rp_filter=2`, the kernel route lookup succeeded:
 
 ```bash
@@ -1896,7 +1899,7 @@ ip -4 rule add to 100.64.0.0/10 fwmark 0x800/0xc00 lookup 52 priority 5201
 ```
 
 ### Trap 4: Zombie `KUBE-*` iptables Chains After `--disable-kube-proxy`
-Even after disabling embedded `kube-proxy` and enabling Cilium `kubeProxyReplacement: true`, stale `KUBE-SERVICES` chains in `iptables-nat` continued DNATing `100.64.0.20:80/443` to the scaled-down Traefik pod IP. Flushing and deleting legacy `KUBE-*` chains on all 4 nodes immediately cleared the phantom DNAT.
+Even after disabling embedded `kube-proxy` and enabling Cilium `kubeProxyReplacement: true`, stale `KUBE-SERVICES` chains in `iptables-nat` continued DNATing `100.64.0.20:80/443` to the scaled-down Traefik pod IP. Flushing and deleting legacy `KUBE-*` chains on all 4 nodes immediately cleared the phantom DNAT (`iptables-save -t nat | grep -c '^:KUBE-'` → `0`).
 
 ---
 

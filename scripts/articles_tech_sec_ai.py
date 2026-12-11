@@ -497,7 +497,7 @@ This guide outlines our production deployment of the `notion-mcp-server`, enabli
 
 The Model Context Protocol supports two primary execution modalities:
 1. **Eagerly Loaded Tools**: Native tools whose schemas are permanently injected into the agent's core context window.
-2. **Lazily Loaded Tools**: Tools whose full schemas reside on disk (`/home/dapt/.gemini/antigravity/mcp/notion-mcp-server/`). The agent inspects tool descriptions on demand and calls them dynamically via `call_mcp_tool`.
+2. **Lazily Loaded Tools**: Tools whose full schemas reside on disk (`~/.gemini/antigravity/mcp/notion-mcp-server/`). The agent inspects tool descriptions on demand and calls them dynamically via `call_mcp_tool`.
 
 Because the Notion API encompasses over 20 discrete endpoints (block children, database queries, comment creation, page permissions), lazy loading preserves precious context window tokens while granting the agent full programmatic control.
 
@@ -1480,8 +1480,8 @@ spec:
 """
     },
     "why-authn-alone-loses-to-cve-fatigue-network-control-global-edge": {
-        "title": "Why Authentication Alone Loses to CVE Fatigue: Network Control and Global Edge Boundaries",
-        "excerpt": "Relying solely on application authentication and RBAC leaves every admin endpoint and framework CVE exposed to the internet. Separating the global edge, enforcing zero-trust mesh ACLs, and isolating internal planes turn urgent vulnerability patching into calm, scheduled maintenance.",
+        "title": "Why AuthN Alone Loses to CVE Fatigue at Edge",
+        "excerpt": "Auth and RBAC alone leave admin endpoints exposed to CVEs. Separate global edges, mesh ACLs, and internal planes for calm, scheduled security updates.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["security", "infrastructure"],
@@ -1622,8 +1622,8 @@ With **Global Edge Cross-Section + Network Control** in place, vulnerability tri
 """
     },
     "silent-tcp-drop-444-vs-domain-waf-403-edge-defense": {
-        "title": "Silent TCP Drops (444) vs. Domain WAF Blocking (403): Eliminating Alert Fatigue at the Edge",
-        "excerpt": "Host-based IP bans break CDN edges and lock out operators behind VPNs. Here is how to separate SIEM detection from layer-appropriate enforcement: silently drop raw IP scanners with HTTP 444 while blocking domain-targeted attacks with ModSecurity CRS 403.",
+        "title": "Silent 444 Drops vs. Domain WAF 403 at the Edge",
+        "excerpt": "Host IP bans break CDNs and lock out VPN operators. Drop raw IP scanners silently with HTTP 444 while blocking domain attacks with ModSecurity CRS 403.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["security", "infrastructure"],
@@ -1709,8 +1709,8 @@ Once a request passes both the `Host` check and the `X-Edge-Secret` check, we kn
 """
     },
     "wazuh-siem-cloud-gateway-ssh-bruteforce-detection": {
-        "title": "Caught by Our Homelab SIEM: Detecting and Stopping an SSH Brute-Force on a Cloud Gateway",
-        "excerpt": "Even when you think cloud firewall rules block port 22, misconfigurations happen. Here is how our Kubernetes-hosted Wazuh SIEM caught a Level 10 SSH brute-force attack on a cloud edge node in real time.",
+        "title": "Catching an Edge SSH Brute-Force via Homelab SIEM",
+        "excerpt": "Cloud firewall misconfigurations expose port 22. See how our Kubernetes-hosted Wazuh SIEM caught a Level 10 SSH brute-force attack in real time.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["security"],
@@ -1743,8 +1743,8 @@ The target host was our cloud edge gateway (`edge-gw-01`), which was supposed to
 """
     },
     "homelab-miniature-soc-alert-nexus-auto-remediation": {
-        "title": "Turning a Homelab into a Miniature SOC: Alert Nexus, SIEM Correlation, and Circuit-Broken Auto-Remediation",
-        "excerpt": "Alerts from Prometheus, Wazuh, and CTI feeds are useless if they flood Discord with raw JSON. Here is how Alert Nexus normalizes events into Notion, summarizes incidents, and guards auto-remediation with circuit breakers.",
+        "title": "Miniature SOC: Alert Nexus & Auto-Remediation",
+        "excerpt": "Raw alert JSON floods kill incident response. Learn how Alert Nexus normalizes SIEM/Prometheus events into Notion with circuit-broken recovery.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["security", "development"],
@@ -1779,8 +1779,8 @@ Self-healing automation without a circuit breaker turns a minor transient error 
 """
     },
     "separating-human-1password-and-ai-container-git-signing-keys": {
-        "title": "Separating Human and AI Git Identities: 1Password Signing on Host vs. Scoped Container Agent Keys",
-        "excerpt": "Forwarding a desktop 1Password SSH agent into automated workflows stalls whenever the workstation locks. Here is how separating human hardware-backed signing on the host from a dedicated container SSH key restores reliable, auditable GitOps.",
+        "title": "Human 1Password vs. Scoped AI Container Git Keys",
+        "excerpt": "Forwarding desktop 1Password SSH agents into automation stalls on lock. Separate hardware-backed human signing from scoped container agent SSH keys.",
         "taxonomies": {
             "theme": ["engineering"],
             "category": ["security", "development"],
