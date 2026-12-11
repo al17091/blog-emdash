@@ -1773,9 +1773,93 @@ Without a central router, every subsystem spams chat webhooks independently with
 
 ---
 
-## 3. Why Circuit Breakers Matter in Self-Healing Systems
+## 3. Real Production Notifications (Normalized Across 3 Sources)
 
-Self-healing automation without a circuit breaker turns a minor transient error into a **destructive restart storm** (e.g., repeatedly deleting and recreating a replica PVC while a storage node is offline). By pairing `Alert Nexus` incident logging with a hard trip threshold, the cluster handles routine single-fault hiccups automatically while escalating systemic faults cleanly.
+Rather than describing abstract schemas, here are actual (anonymized) notifications produced by **Alert Nexus** in production—spanning Discord embeds, Notion Incident Hub payloads, Wazuh SIEM, and Prometheus Alertmanager.
+
+### 3.1 Auto-Remediation Circuit Breaker Tripped (Discord Embed + Notion Payload)
+When `keycloak/keycloak` hit `503` twice within 3,600 seconds, the auto-remediator tripped its circuit breaker and Alert Nexus dispatched an `@here` critical Discord embed alongside a Notion Incident Hub ticket:
+
+```text
+@here
+[Alert Nexus (AutoRemediator)]
+Title:   [FIRING: CRITICAL] [Auto-Remediation] Circuit Breaker Tripped: keycloak/keycloak
+Status:  `FIRING`   | Severity: `CRITICAL`   | Target: `keycloak`
+Ticket:  [Open Notion Ticket]
+Footer:  Alert Nexus • Source: AutoRemediator
+```
+
+```json
+{
+  "type": "keycloak_503_stuck",
+  "namespace": "keycloak",
+  "target": "keycloak",
+  "attempts": 2,
+  "reason": "Max attempts (2) reached within 3600s"
+}
+```
+
+### 3.2 Routine Auto-Remediation Action (Stuck CNPG Replica PVC Cleanup)
+Non-critical self-healing actions are still logged to Notion with `WARNING` severity for auditability:
+
+- **Ticket Title**: `[FIRING: WARNING] [Auto-Remediation] Deleted Stuck CNPG Replica PVC: keycloak/pg-keycloak-7`
+```json
+{
+  "namespace": "keycloak",
+  "cluster": "pg-keycloak",
+  "pvc": "pg-keycloak-7",
+  "age_seconds": 642
+}
+```
+
+### 3.3 Wazuh SIEM + ModSecurity CRS Alert (MITRE ATT&CK `T1083`)
+When an external scanner (`198.51.100.42`) triggered OWASP CRS rule `949110` on our edge gateway (`edge-gw-02`), Alert Nexus grouped the alert by `Rule ID + Agent + Source IP` and enriched it with MITRE ATT&CK metadata:
+
+- **Ticket Title**: `[WAZUH: WARNING] [edge-gw-02] ModSecurity rejected a query`
+```json
+{
+  "rule": {
+    "id": "31333",
+    "level": 7,
+    "description": "ModSecurity rejected a query",
+    "groups": ["nginx", "web", "modsecurity"],
+    "mitre": {
+      "id": ["T1083"],
+      "tactic": ["Discovery"],
+      "technique": ["File and Directory Discovery"]
+    }
+  },
+  "agent": { "id": "015", "name": "edge-gw-02", "ip": "100.64.0.14" },
+  "full_log": "ModSecurity: Access denied with code 403 (phase 2). Matched TX:BLOCKING_INBOUND_ANOMALY_SCORE (Value: 5) [id \"949110\"] [ver \"OWASP_CRS/4.25.2\"] [hostname \"gw.example.com\"] [uri \"/\"]",
+  "data": { "srcip": "198.51.100.42" }
+}
+```
+
+### 3.4 Prometheus Alertmanager Storage Alert (`LonghornVolumeDegraded`)
+```json
+{
+  "labels": {
+    "alertname": "LonghornVolumeDegraded",
+    "namespace": "longhorn-system",
+    "node": "worker-02",
+    "pod": "longhorn-manager-8whbf",
+    "pvc": "opencloud-pvc",
+    "pvc_namespace": "opencloud",
+    "severity": "warning",
+    "volume": "pvc-a1b2c3d4-0000-4000-8000-000000000001"
+  },
+  "annotations": {
+    "summary": "Longhorn volume degraded",
+    "description": "Longhorn volume (PVC: opencloud-pvc) in namespace opencloud is degraded for more than 10 minutes."
+  }
+}
+```
+
+---
+
+## 4. Why Circuit Breakers & Deduplication Matter in Self-Healing Systems
+
+Self-healing automation without a circuit breaker turns a minor transient error into a **destructive restart storm** (e.g., repeatedly deleting and recreating a replica PVC while a storage node is offline). By pairing `Alert Nexus` `Fingerprint`-based deduplication (`Status != Resolved` check before creating new Notion tickets, plus automatic `Resolved` transition on clear webhooks) with a hard trip threshold, the cluster handles routine single-fault hiccups automatically while escalating systemic faults cleanly.
 """
     },
     "separating-human-1password-and-ai-container-git-signing-keys": {
