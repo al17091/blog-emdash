@@ -1408,7 +1408,20 @@ tempo:
 ```
 
 ### 3.3 Alertmanager HA (`replicas: 2`)
-Finally, observability resilience is incomplete if your alerting router is a single pod on the same node being drained. Scaling `Alertmanager` to `replicas: 2` with gossip clustering ensures alert deduplication and delivery survive single-node restarts.
+Finally, observability resilience is incomplete if your alerting router is a single pod on the same node being drained. Scaling `Alertmanager` to `replicas: 2` with gossip clustering ensures alert deduplication and delivery survive single-node restarts:
+
+```text
+$ kubectl get pvc -n monitoring
+NAME                                                      CAPACITY   STORAGECLASS         AGE
+kube-prometheus-stack-grafana                             5Gi        longhorn-replica-1   48d
+prometheus-kube-prometheus-stack-prometheus-db-...-0      20Gi       local-path           41h
+storage-loki-0                                            20Gi       local-path           21d
+
+$ kubectl get pods -n monitoring -l app.kubernetes.io/name=alertmanager -o wide
+NAME                                                READY   STATUS    NODE
+alertmanager-kube-prometheus-stack-alertmanager-0   2/2     Running   worker-01
+alertmanager-kube-prometheus-stack-alertmanager-1   2/2     Running   edge-arm64
+```
 
 ---
 
@@ -1483,7 +1496,20 @@ spec:
 
 1. **Make 24-hour lifetimes the default**: Short-lived certificates turn key revocation from an emergency into a non-event—every leaf cert expires within a single day.
 2. **Automate both issuance and trust distribution**: `step-ca` + `cert-manager` handles leaf rotation, while `trust-manager` ensures workloads trust the internal Root CA without custom Docker images.
-3. **Verify rotation health continuously**: Alert on `certmanager_certificate_ready_status == 0` rather than waiting for expiration, catching provisioner mismatches 8 hours before any certificate expires.
+3. **Verify rotation health continuously**: Alert on `certmanager_certificate_ready_status == 0` rather than waiting for expiration, catching provisioner mismatches 8 hours before any certificate expires:
+
+```text
+$ kubectl describe certificate -n gateway-system lab-gateway-tls
+Status:
+  Conditions:
+    Type:     Ready
+    Status:   True
+    Reason:   Ready
+    Message:  Certificate is up to date and has not expired
+  Not Before:    2026-12-11T00:15:42Z
+  Not After:     2026-12-12T00:16:42Z
+  Renewal Time:  2026-12-11T16:16:22Z
+```
 """
     },
     "longhorn-csi-49k-bind-mount-leak-enospc-postmortem": {
@@ -1498,11 +1524,21 @@ spec:
 
 During a routine check, internal HTTPS endpoints stopped responding and `k3s.service` entered a permanent `activating (start)` crash loop on the primary control-plane node (`ctrl-01`).
 
-Inspecting `journalctl -u k3s` revealed a baffling `containerd` startup error:
+Inspecting `systemctl status k3s` and `journalctl -u k3s` revealed a baffling `containerd` startup error alongside massive memory/task pressure:
 
 ```text
+$ systemctl status k3s.service
+● k3s.service - Lightweight Kubernetes
+     Active: activating (start) since Sun 2026-10-25 04:22:15 JST; 4h 49min ago
+      Tasks: 1646
+     Memory: 1.8G (peak: 8.2G, swap: 590.4M, swap peak: 6.8G)
+
 failed to create io.containerd.snapshotter.v1.overlayfs service:
 failed to mount overlay for snapshot "overlayfs-invalid-check": err: no space left on device
+
+# Longhorn CSI node plugin log:
+NodeStageVolume: rpc error: code = Internal desc = failed to remove mount target
+"/var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/staging/pvc-a1b2c3d4-0000-4000-8000-000000000042/...": device or resource busy
 ```
 
 Yet checking physical capacity showed **1.3 TB of free disk space** (`df -h`) and **960 million free inodes** (`df -i`). The node was not out of disk—it was out of Linux kernel mount table capacity.
@@ -1553,7 +1589,15 @@ A common GitOps trap is committing `image.tag: "0.2.7"` into a Helm chart *befor
 Instead of letting humans or scripts pre-bump tags in Git, we invert the control flow:
 
 1. **Tag Push Triggers Build**: Pushing `vX.Y.Z-rc.1` (staging on `develop`) or `vX.Y.Z` (production on `main`) triggers GitHub Actions to build and push the image to `GHCR`.
-2. **Verified Discovery Only**: `argocd-image-updater` polls `GHCR` using `update-strategy: newest-build` and **only** injects `image.repository` / `image.tag` into the ArgoCD `Application` after the tag actually exists in the registry.
+2. **Verified Discovery Only**: `argocd-image-updater` polls `GHCR` using `update-strategy: newest-build` and **only** injects `image.repository` / `image.tag` into the ArgoCD `Application` after the tag actually exists in the registry:
+
+```log
+time="2026-12-11T07:12:20Z" level=info msg="New image ghcr.io/example-org/cti-platform:api-0.2.7-rc.1 already set in spec" application=argocd/cti-platform-stg image_alias=api
+time="2026-12-11T07:12:20Z" level=info msg="New image ghcr.io/example-org/cti-platform:api-0.2.6 already set in spec" application=argocd/cti-platform-prod image_alias=api
+time="2026-12-11T07:12:21Z" level=info msg="New image ghcr.io/example-org/cti-platform:worker-0.2.6 already set in spec" application=argocd/cti-platform-prod image_alias=worker
+time="2026-12-11T07:12:22Z" level=info msg="Processing results: applications=7 images_considered=12 images_skipped=1 images_updated=0 errors=0" controller=imageupdater
+```
+
 3. **Strict Environment Regex Isolation**:
    - **Staging (`develop`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+(-.*)?$` (picks up `-rc.*` / `-preview` tags).
    - **Production (`main`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+$` (strictly GA SemVer without pre-release suffixes).
@@ -1608,6 +1652,24 @@ We replaced ad-hoc hostname pins with a three-layer scheduling and memory govern
 | **1. Hard Architecture Guard** | `nodeSelector: { kubernetes.io/arch: amd64 }` | `CNPG` DBs, `KubeVirt` `virt-handler`, `Trivy` `scanJobs`, eBPF `OBI` | Completely isolates `edge-arm64` from heavy x86/DB/scan workloads |
 | **2. Soft Node Preference** | `preferredDuringSchedulingIgnoredDuringExecution` (`weight: 100`) | `Tempo`, `SearXNG`, `Registry`, `CrowdSec`, staging DBs | Keeps steady-state balance while preserving automatic failover |
 | **3. Baseline Memory Caps** | Namespace `LimitRange` defaults + explicit Helm/VM caps | All 36 namespaces + LLM (`4Gi`/`3.5Gi`), `Wazuh` (`2Gi`), `Keycloak` (`1536Mi`) | Prevents runaway containers from pushing `ctrl-01` into swap |
+
+Live node utilization after applying capability guards and `LimitRange` governance:
+
+```text
+$ kubectl get nodes -o wide
+NAME         STATUS   ROLES                       VERSION        OS-IMAGE                        KERNEL-VERSION
+ctrl-01      Ready    control-plane,etcd,master   v1.36.5+k3s1   Rocky Linux 10.3 (Red Quartz)   6.12.0-264.16.1.el10_3.x86_64 (amd64)
+worker-01    Ready    <none>                      v1.36.5+k3s1   Ubuntu 26.04.1 LTS              7.0.0-44-generic (amd64)
+worker-02    Ready    <none>                      v1.36.5+k3s1   Rocky Linux 10.3 (Red Quartz)   6.12.0-264.16.1.el10_3.x86_64 (amd64)
+edge-arm64   Ready    <none>                      v1.36.5+k3s1   Ubuntu 24.04.5 LTS              6.8.0-1068-raspi (arm64)
+
+$ kubectl top nodes
+NAME         CPU(cores)   CPU(%)   MEMORY(bytes)   MEMORY(%)
+ctrl-01      696m         2%       23473Mi         74%
+worker-01    7007m        87%      17990Mi         57%
+worker-02    923m         23%      3598Mi          63%
+edge-arm64   1184m        29%      1767Mi          46%
+```
 
 ---
 
@@ -1687,7 +1749,16 @@ And in `src/middleware.ts`, exempting `/_emdash/api/media/file/` from `Cache-Con
 
 1. **Zero Image Assets in Container Image**: `dist/client/` and `public/` contain zero article images or diagrams.
 2. **True Stateless Pods**: With `persistence.enabled: false` and `node.longhorn.io/manage` removed, the web Deployment schedules freely and supports rolling updates.
-3. **Immutable Edge Caching**: All thumbnails and diagrams serve `200 OK` with `Content-Disposition: inline` and `max-age=31536000, immutable` across both internal and CDN endpoints.
+3. **Immutable Edge Caching**: All thumbnails and diagrams serve `200 OK` with `Content-Disposition: inline` and `max-age=31536000, immutable` across both internal and CDN endpoints:
+
+```text
+$ curl -sI https://www.example.com/_emdash/api/media/file/thumb-homelab-k3s-audit-hardening-zero-downtime.jpg
+HTTP/2 200
+content-type: image/jpeg
+cache-control: public, max-age=31536000, immutable
+content-disposition: inline
+x-cache: Hit from cloudfront
+```
 """
     },
     "cnpg-barman-cloud-plugin-migration-sequential-backups": {
@@ -1744,7 +1815,26 @@ plugins:
 ```
 
 ### 2.2 `Concurrency: 1` Sequential Backup CronJob
-For weekly full base backups, a single orchestrator CronJob iterates through all 11 clusters **one at a time**, creating a `Backup` CR with `spec.method: plugin` and waiting for `phase == completed` before starting the next cluster.
+For weekly full base backups, a single orchestrator CronJob iterates through all 11 clusters **one at a time**, creating a `Backup` CR with `spec.method: plugin` and waiting for `phase == completed` before starting the next cluster:
+
+```text
+$ kubectl get objectstores.barmancloud.cnpg.io -A
+NAMESPACE         NAME          AGE
+app-prod          minio-store   40h
+app-stg           minio-store   40h
+blog-prod         minio-store   40h
+blog-stg          minio-store   40h
+keycloak          minio-store   40h
+pki               minio-store   40h
+... (11 namespaces total)
+
+$ kubectl get backups.postgresql.cnpg.io -A --sort-by=.metadata.creationTimestamp
+NAMESPACE    NAME                              CLUSTER       STATUS
+blog-prod    backup-blog-db-20261205-170458    blog-db       completed
+keycloak     backup-pg-keycloak-170831         pg-keycloak   completed
+pki          backup-pg-step-ca-170917          pg-step-ca    completed
+app-prod     backup-app-db-174620              app-db        completed
+```
 
 ---
 

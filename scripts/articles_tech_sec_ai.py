@@ -1611,6 +1611,14 @@ With **Global Edge Cross-Section + Network Control** in place, vulnerability tri
 | **P1 — Scheduled (Weekly)** | Fixable `HIGH` or `CRITICAL` on **mesh-only / internal** services (`Keycloak` admin, internal dashboards) | Bundle into weekly release window | Protected by mesh ACLs + edge `403` isolation; zero internet exposure |
 | **P2 — Observe Only** | Unfixable upstream CVEs (`fixedVersion` empty) or non-reachable library paths | Track in `VulnerabilityReport`; verify eBPF egress blocks exploitation | No lateral movement or external trigger path exists |
 
+### 5.1 Real Edge Blocking Evidence (`ModSecurity phase:1`)
+When automated scanners probe administrative or write APIs through the public CDN edge, `edge-gw-01` rejects them in `phase:1` before any packet crosses the WireGuard mesh:
+
+```log
+2026/12/11 04:06:46 [error] 602#602: *4495 [client 2001:db8:1420::d630] ModSecurity: Access denied with code 403 (phase 1). Matched "Operator `Rx' with parameter `^/threat/(?:admin|api/(?:auth|config|pipeline))(?:/|$)' against variable `REQUEST_URI' (Value: `/threat/api/auth/verify' ) [id "900102"] [msg "Blocked public access to Threat Harvester admin/internal API"] [hostname "origin.example.com"] [uri "/threat/api/auth/verify"]
+2026/12/11 03:42:46 [error] 601#601: *4204 [client 198.51.100.24] ModSecurity: Access denied with code 403 (phase 1). Matched "Operator `Within' with parameter `GET HEAD OPTIONS' against variable `REQUEST_METHOD' (Value: `POST' ) [id "900103"] [msg "Blocked non-read HTTP method on Threat Harvester public path"] [hostname "origin.example.com"] [uri "/threat/api/incidents"]
+```
+
 ---
 
 ## 6. Key Architectural Takeaways
@@ -1699,6 +1707,16 @@ Once a request passes both the `Host` check and the `X-Edge-Secret` check, we kn
 - **ModSecurity v3 + OWASP CRS v4** inspects headers, query strings, and bodies, returning **`HTTP 403`** *only* for the offending request—never banning the CDN IP.
 - **Wazuh SIEM** ingests those `403` events as high-confidence alerts, knowing 100% of background raw-IP scanner noise has already been discarded at `444`.
 
+### 3.3 Real Edge Logs: `444` Noise Drops vs. `403` WAF Enforcement
+```log
+# /var/log/nginx/access.log — Raw IP / legacy router probes silently dropped (HTTP 444, 0 bytes)
+198.51.100.74 - - [11/Dec/2026:06:56:10 +0000] "GET /boaform/adminformLogout//boaform/admin/login.asp HTTP/1.0" 444 0 "-" "Mozilla/5.0" "-" proto="HTTP/1.0" tls="-" host="203.0.113.10"
+198.51.100.19 - - [11/Dec/2026:06:51:40 +0000] "GET / HTTP/1.1" 444 0 "-" "Mozilla/5.0 Chrome/123.0.0.0" "-" proto="HTTP/1.1" tls="TLSv1.3" host="203.0.113.10"
+
+# /var/log/nginx/error.log — Domain-validated request blocked by ModSecurity (HTTP 403)
+2026/12/11 04:06:46 [error] 602#602: *4495 [client 2001:db8:1420::d630] ModSecurity: Access denied with code 403 (phase 1). [id "900102"] [hostname "origin.example.com"] [uri "/threat/api/auth/verify"]
+```
+
 ---
 
 ## 4. Operational Results
@@ -1731,7 +1749,25 @@ The target host was our cloud edge gateway (`edge-gw-01`), which was supposed to
 ![Wazuh SIEM Detecting SSH Brute-Force on Cloud Edge Gateway](/_emdash/api/media/file/diag-wazuh-siem-cloud-gateway-ssh-bruteforce-detection.png)
 
 1. **Continuous Agent Telemetry**: The `wazuh-agent` running on the cloud gateway streamed `/var/log/auth.log` events over the encrypted WireGuard tunnel directly to `wazuh-manager` inside the home k3s cluster.
-2. **Correlation Rule Trigger**: Within seconds of an automated botnet sweeping `203.0.113.0/24`, Wazuh correlated repeated invalid-user `sshd` failures (`admin`, `ubuntu`, `oracle`, `postgres`) into a Level 10 brute-force alert.
+2. **Correlation Rule Trigger**: Within seconds of an automated botnet sweeping `203.0.113.0/24`, Wazuh correlated repeated invalid-user `sshd` failures (`admin`, `ubuntu`, `oracle`, `postgres`) into a Level 10 brute-force alert:
+
+```json
+{
+  "rule": {
+    "id": "5712",
+    "level": 10,
+    "description": "sshd: brute force trying to get access to the system.",
+    "groups": ["syslog", "sshd", "authentication_failures"],
+    "mitre": { "id": ["T1110"], "tactic": ["Credential Access"], "technique": ["Brute Force"] },
+    "firedtimes": 8
+  },
+  "agent": { "id": "001", "name": "edge-gw-01", "ip": "100.64.0.10" },
+  "full_log": "Sep 28 15:30:00 edge-gw-01 sshd[1234]: Failed password for invalid user admin from 203.0.113.195 port 45222 ssh2",
+  "data": { "srcip": "203.0.113.195", "srcport": "45222", "dstuser": "admin" },
+  "location": "/var/log/auth.log"
+}
+```
+
 3. **Root Cause Found Immediately**: Checking the cloud provider's instance firewall showed that a temporary maintenance rule allowing `0.0.0.0/0:22` had been left open. Because key-only authentication (`PasswordAuthentication no`) was enforced, no login succeeded—but without SIEM visibility, the exposed port would have remained unnoticed for months.
 
 ---
@@ -1908,7 +1944,13 @@ Host github.com
     IdentityAgent none
 ```
 
-And in `allowed_signers`, both the human key and the AI agent key are explicitly listed so `git log --show-signature` verifies and distinguishes every commit.
+And in `allowed_signers`, both the human key and the AI agent key are explicitly listed so `git log --show-signature` verifies and distinguishes every commit:
+
+```text
+$ git log -1 --oneline --show-signature
+9871b43 Good "git" signature for bot@example.com with ED25519 key SHA256:<REDACTED_KEY_FINGERPRINT>
+docs(skills): record Cilium Gateway API + Tailscale datapath invariants
+```
 
 ---
 
