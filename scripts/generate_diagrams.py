@@ -940,6 +940,28 @@ def build_all():
         footer="Result: All 11 CNPG clusters backed up via Barman Plugin without I/O contention"
     )
 
+    files["cilium-gateway-api-tailscale-envoy-kernel-rp-filter.svg"] = svg_wrap(
+        960, 470,
+        "Cilium Gateway API over Tailscale: Boundary & 4 Kernel Traps",
+        "Unified edge ModSecurity v3 (phase:1) + Cilium Envoy (hostNetwork: true) datapath and Linux RPF fixes",
+        "\n  ".join([
+            card(28, 102, 162, 130, "1. CDN Edge", ["TLS termination", "Public entrypoint", "www.example.com"], C_INDIGO, badge_text="HTTPS"),
+            arrow(190, 167, 224, 167, C_CYAN, "arr-cyan", "443"),
+            card(224, 102, 220, 130, "2. Outer Proxy", ["ModSecurity v3 phase:1", "Rules 900101-900105", "403 Admin/Method Block"], C_AMBER, badge_text="WAF"),
+            arrow(444, 167, 480, 167, C_CYAN, "arr-cyan", "VPN"),
+            card(480, 102, 220, 130, "3. Cilium Envoy", ["hostNetwork: true (80/443)", "Gateway / HTTPRoute", "BackendTLSPolicy"], C_CYAN, badge_text="L7"),
+            arrow(700, 167, 736, 167, C_GREEN, "arr-green", "eBPF"),
+            card(736, 102, 196, 130, "4. Pod Workloads", ["CNP: fromEntities", "  - ingress", "Zero Traefik CRDs"], C_GREEN, badge_text="CNP"),
+
+            '<text x="32" y="266" font-family="Inter, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f8fafc">The 4 Linux Kernel &amp; Policy-Routing Traps Solved During Cutover</text>',
+
+            card(28, 282, 214, 148, "Trap 1: Local Pod 503", ["lxc* accept_local = 0", "drops MARK 0x200 replies", "Fix: all/default = 1"], C_RED, badge_text="T1"),
+            card(258, 282, 214, 148, "Trap 2: SYN-RECV Hang", ["all.src_valid_mark = 1 +", "tailscale0.rp_filter = 1", "Fix: all=0, tailscale0=2"], C_RED, badge_text="T2"),
+            card(488, 282, 214, 148, "Trap 3: Envoy Egress", ["fwmark 0x80a00 hits", "Tailscale rule 5210", "Fix: ip rule 5201 -> 52"], C_AMBER, badge_text="T3"),
+            card(718, 282, 214, 148, "Trap 4: Zombie DNAT", ["Old KUBE-SERVICES", "chains survive disable", "Fix: Flush KUBE-*"], C_INDIGO, badge_text="T4"),
+        ])
+    )
+
     thumbs = {
         "traefik-v3-coraza-wasm-segv-troubleshooting": thumbnail_svg(
             "Security / WAF",
@@ -1136,6 +1158,13 @@ def build_all():
             "Zero-downtime migration across 11 clusters without I/O storms",
             ["cnpg", "barman-plugin", "backup"],
             C_CYAN, "stack"
+        ),
+        "cilium-gateway-api-tailscale-envoy-kernel-rp-filter": thumbnail_svg(
+            "Networking / Kernel",
+            ["Cilium Gateway API", "over Tailscale:", "4 Kernel Traps"],
+            "Debugging SYN-RECV drops, src_valid_mark, rp_filter, and fwmark 0x200",
+            ["cilium", "gateway-api", "tailscale"],
+            C_CYAN, "mesh"
         ),
     }
 
