@@ -497,7 +497,7 @@ This guide outlines our production deployment of the `notion-mcp-server`, enabli
 
 The Model Context Protocol supports two primary execution modalities:
 1. **Eagerly Loaded Tools**: Native tools whose schemas are permanently injected into the agent's core context window.
-2. **Lazily Loaded Tools**: Tools whose full schemas reside on disk (`/home/dapt/.gemini/antigravity/mcp/notion-mcp-server/`). The agent inspects tool descriptions on demand and calls them dynamically via `call_mcp_tool`.
+2. **Lazily Loaded Tools**: Tools whose full schemas reside on disk (`~/.gemini/antigravity/mcp/notion-mcp-server/`). The agent inspects tool descriptions on demand and calls them dynamically via `call_mcp_tool`.
 
 Because the Notion API encompasses over 20 discrete endpoints (block children, database queries, comment creation, page permissions), lazy loading preserves precious context window tokens while granting the agent full programmatic control.
 
@@ -1477,6 +1477,488 @@ spec:
 1. **Never deploy reasoning-style models (`DeepSeek-R1` distillations) on CPU** for deterministic machine pipelines. The hidden latency of unconstrained thinking tokens destroys pipeline throughput.
 2. **`Qwen2.5-3B-Instruct` is the gold standard** for lightweight, structured CPU inference, offering unmatched speed and schema adherence within a 2 GiB footprint.
 3. **Combine local SLMs with hyperscale Lite frontier APIs (`Gemini Flash-Lite`)**: Offload high-volume routine tasks to local compute for data privacy and zero marginal cost, while reserving commercial APIs for complex reasoning and long-context synthesis.
+"""
+    },
+    "why-authn-alone-loses-to-cve-fatigue-network-control-global-edge": {
+        "title": "Why AuthN Alone Loses to CVE Fatigue at Edge",
+        "excerpt": "Auth and RBAC alone leave admin endpoints exposed to CVEs. Separate global edges, mesh ACLs, and internal planes for calm, scheduled security updates.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "infrastructure"],
+            "tag": ["security", "kubernetes", "waf"]
+        },
+        "markdown": """## 1. The Illusion of "AuthN/AuthZ-Only" Security
+
+Modern web frameworks and Zero-Trust marketing often encourage a dangerously simple architecture: expose an application directly behind a single TLS load balancer, place an OIDC login screen or RBAC middleware in front of it, and assume the system is safe because "unauthenticated users get `401 Unauthorized`."
+
+In production operations, **authentication and authorization alone guarantee an exhausting, never-ending race against CVEs**:
+
+- **Pre-Authentication Attack Surface**: Every TLS parser, HTTP/2 frame decoder, reverse-proxy header parser, SSRF vector, path-normalization bug, and framework deserialization flaw executes *before* your session cookie or JWT is ever validated.
+- **Exposed Admin & Management Planes**: When `/_admin`, `/api/config`, or `/metrics` live on the same public ingress listener as `/` and rely solely on an application login form, every vulnerability in the login UI, OAuth callback, or session store becomes an internet-wide critical incident.
+- **Unbounded Blast Radius**: Without egress and east-west network controls, a single exploitable dependency in a public frontend container grants an attacker direct TCP reachability to databases, object storage, and internal APIs.
+
+> **Core Thesis**: Application authentication (`AuthN`) and authorization (`AuthZ`) should act as the *inner lock* on a room, not the outer fence around the building. When you combine a **narrow Global Edge cross-section** with **zero-trust network control**, most critical framework CVEs lose network reachability—turning 2 AM emergency patching into calm, scheduled maintenance.
+
+---
+
+## 2. Three Orthogonal Planes: Global Edge, Network Mesh, and Application Auth
+
+![Global Edge Cross-Section, Zero-Trust Network Control, and Application AuthN/AuthZ Architecture](/_emdash/api/media/file/diag-why-authn-alone-loses-to-cve-fatigue-network-control-global-edge.png)
+
+Instead of asking a single application layer to defend against every threat, we separate security responsibilities across three orthogonal planes:
+
+| Security Plane | Primary Mechanism | What It Eliminates | Operational Effect on CVEs |
+| :--- | :--- | :--- | :--- |
+| **1. Global Edge Cross-Section** | CDN edge (`CloudFront`) + Cloud Gateway + Edge Secret header | Volumetric floods, direct origin IP probing, public access to admin/API routes | Admin/control-plane CVEs become **unreachable (`403`/`404`)** from the public internet |
+| **2. Zero-Trust Network Control** | Mesh ACLs (`WireGuard`/`Headscale`) + eBPF `CiliumNetworkPolicy` | Unauthorized lateral movement, pod-to-DB pivot, unapproved egress (`C2` / SSRF) | Even a compromised public pod cannot reach unrelated namespaces or metadata/DB ports |
+| **3. Application AuthN/AuthZ & Triage** | Central `OIDC` IdP (`Keycloak`) + `Trivy` SBOM / `Wazuh` SIEM | Privilege escalation, unauthorized tenant actions, unpatched high-risk packages | Vulnerability triage shifts from panic patching to **reachability-aware SLAs** |
+
+---
+
+## 3. Having a Global Cross-Section: Shrinking What Faces the Internet
+
+A **Global Edge Cross-Section** means the public internet never touches your Kubernetes cluster directly, and never sees your full application surface.
+
+### 3.1 Edge-to-Origin Separation
+1. **No Public Origin Exposure**: The cluster sits behind a private overlay mesh (`100.64.0.0/10`) with no home or datacenter ports exposed directly to `0.0.0.0/0`. Only a lightweight cloud edge gateway accepts ingress from the CDN.
+2. **Origin-Verify Header**: Every request forwarded from the CDN carries a rotated shared secret header (e.g., `X-Edge-Secret`). Any direct request hitting the origin gateway without that header is dropped before reaching the Ingress controller.
+3. **Path-Level Isolation at the Ingress Boundary**: Public hostnames (`example.com`) explicitly block administrative and internal API prefixes at the router (`Traefik IngressRoute`), while operator access uses separate internal-only hostnames (`app.example.internal`) reachable exclusively over the private mesh.
+
+```yaml
+# Example: Public host explicitly excludes admin & internal endpoints
+apiVersion: traefik.io/v1alpha1
+kind: IngressRoute
+metadata:
+  name: web-public-boundary
+spec:
+  entryPoints:
+    - web
+  routes:
+    - match: Host(`example.com`) && !PathPrefix(`/_admin`) && !PathPrefix(`/api/internal`)
+      kind: Rule
+      priority: 20
+      services:
+        - name: web-app
+          port: 80
+```
+
+Because `!PathPrefix('/_admin')` is enforced at the edge proxy rather than inside the application's router, **an authentication bypass bug in `/_admin` is no longer internet-exploitable**.
+
+---
+
+## 4. Network Control: Mesh ACLs and eBPF Default-Deny
+
+If the Global Edge shrinks the *north-south* surface, **Network Control** locks down *east-west* and *egress* paths inside the infrastructure.
+
+### 4.1 Overlay Mesh ACLs (Who Can Reach Whom)
+Using a WireGuard-based control plane (`Headscale`), nodes are grouped by trust role rather than flat subnet trust:
+- **Edge Gateway (`tag:edge`)**: Allowed to forward HTTP/HTTPS *only* to the Traefik ingress endpoint—never to SSH (`22`), Kubernetes API (`6443`), or database nodes.
+- **Operator Devices (`group:ops`)**: Allowed to reach internal-only hostnames (`*.example.internal`) and management planes after device authentication.
+- **Cluster Nodes (`tag:k8s`)**: Isolated to cluster mesh traffic and telemetry ingestion.
+
+### 4.2 eBPF L3/L4 Micro-Segmentation (`CiliumNetworkPolicy`)
+Inside Kubernetes, relying on a flat pod network means a single SSRF or RCE vulnerability in a public web pod exposes every ClusterIP service in the cluster. Enforcing `CiliumNetworkPolicy` with explicit allowlists eliminates that pivot:
+
+```yaml
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: cnp-web-app
+  namespace: web-prod
+spec:
+  endpointSelector:
+    matchLabels:
+      app: web-app
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+    - toEndpoints:
+        - matchLabels:
+            cnpg.io/cluster: app-db
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: minio
+            app: minio
+      toPorts:
+        - ports:
+            - port: "9000"
+              protocol: TCP
+```
+
+Notice what is **absent**: `web-app` cannot connect to `6443` (Kubernetes API), cannot reach `wazuh-indexer`, cannot probe `169.254.169.254` metadata endpoints, and cannot talk to other application namespaces.
+
+---
+
+## 5. Why This Changes Vulnerability Management Forever
+
+When authentication is your only defense, every `CRITICAL` or `HIGH` CVE alert from `Trivy` triggers immediate anxiety because you must assume the vulnerable code path is reachable from the internet.
+
+With **Global Edge Cross-Section + Network Control** in place, vulnerability triage becomes **reachability-driven** instead of panic-driven:
+
+| Triage Tier | Condition | Action & SLA | Why It Is Safe |
+| :--- | :--- | :--- | :--- |
+| **P0 — Immediate (24h)** | Fixable `CRITICAL` on a **public-edge-reachable** component (CDN/WAF/public SSR) | Rebuild & roll out immediately | External attackers can actually reach this code path |
+| **P1 — Scheduled (Weekly)** | Fixable `HIGH` or `CRITICAL` on **mesh-only / internal** services (`Keycloak` admin, internal dashboards) | Bundle into weekly release window | Protected by mesh ACLs + edge `403` isolation; zero internet exposure |
+| **P2 — Observe Only** | Unfixable upstream CVEs (`fixedVersion` empty) or non-reachable library paths | Track in `VulnerabilityReport`; verify eBPF egress blocks exploitation | No lateral movement or external trigger path exists |
+
+### 5.1 Real Edge Blocking Evidence (`ModSecurity phase:1`)
+When automated scanners probe administrative or write APIs through the public CDN edge, `edge-gw-01` rejects them in `phase:1` before any packet crosses the WireGuard mesh:
+
+```log
+2026/12/11 04:06:46 [error] 602#602: *4495 [client 2001:db8:1420::d630] ModSecurity: Access denied with code 403 (phase 1). Matched "Operator `Rx' with parameter `^/threat/(?:admin|api/(?:auth|config|pipeline))(?:/|$)' against variable `REQUEST_URI' (Value: `/threat/api/auth/verify' ) [id "900102"] [msg "Blocked public access to Threat Harvester admin/internal API"] [hostname "origin.example.com"] [uri "/threat/api/auth/verify"]
+2026/12/11 03:42:46 [error] 601#601: *4204 [client 198.51.100.24] ModSecurity: Access denied with code 403 (phase 1). Matched "Operator `Within' with parameter `GET HEAD OPTIONS' against variable `REQUEST_METHOD' (Value: `POST' ) [id "900103"] [msg "Blocked non-read HTTP method on Threat Harvester public path"] [hostname "origin.example.com"] [uri "/threat/api/incidents"]
+```
+
+---
+
+## 6. Key Architectural Takeaways
+
+1. **Authentication is not a perimeter**: An OIDC login page protects *authorized state*, not pre-authentication parsers, admin route handlers, or framework CVEs.
+2. **Design a narrow Global Cross-Section**: Terminate TLS and cache at the CDN edge, verify origin-secret headers, and drop administrative/internal paths at the edge router before application code ever executes.
+3. **Enforce L3/L4 Network Control everywhere**: Combine overlay mesh ACLs (`Headscale`/`WireGuard`) with eBPF `CiliumNetworkPolicy` so a compromised workload cannot pivot laterally.
+4. **Reclaim operational sanity**: Once external reachability and blast radius are structurally constrained, CVE management shifts from reactive firefighting to disciplined, risk-weighted engineering.
+"""
+    },
+    "silent-tcp-drop-444-vs-domain-waf-403-edge-defense": {
+        "title": "Silent 444 Drops vs. Domain WAF 403 at the Edge",
+        "excerpt": "Host IP bans break CDNs and lock out VPN operators. Drop raw IP scanners silently with HTTP 444 while blocking domain attacks with ModSecurity CRS 403.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "infrastructure"],
+            "tag": ["waf", "security", "kubernetes"]
+        },
+        "markdown": """## 1. Why Classical Host-Based IP Bans Fail in Modern Topologies
+
+Traditional host-based Intrusion Prevention Systems (IPS) rely on scripts like `firewall-drop` to insert `iptables` or `nftables` `DROP` rules whenever an authentication failure or suspicious HTTP pattern appears in a log file.
+
+In a modern layered infrastructure—combining a CDN edge (`CloudFront`), a WireGuard overlay mesh, and Kubernetes ingress—blind IP-level blocking creates three recurring operational failures:
+
+1. **CDN Collateral Outages**: When all public traffic arrives from CDN edge PoPs (even with `X-Forwarded-For`), a misconfigured log parser that bans the peer IP cuts off thousands of legitimate users.
+2. **Operator Self-DoS**: A few failed probes or expired tokens over a shared VPN gateway IP can lock administrators out of their own jump hosts.
+3. **Unmanageable Allowlists**: Maintaining ever-changing CDN CIDR lists inside host firewall rules adds operational fragility and contradicts zero-trust design.
+
+---
+
+## 2. Separating "Detect" from "Enforce" Across Layers
+
+![Silent TCP Drop 444 vs Domain WAF 403 Edge Defense Architecture](/_emdash/api/media/file/diag-silent-tcp-drop-444-vs-domain-waf-403-edge-defense.png)
+
+Instead of letting a SIEM agent mutate host firewalls, we assign **detection** and **enforcement** to the exact layer that has full context:
+
+| Traffic Type | Detection / Enforcement Layer | Action Taken | SIEM Noise Profile |
+| :--- | :--- | :--- | :--- |
+| **Direct-IP / Bad `Host` Scanners** | Edge Gateway `Nginx` | `return 444` (immediate TCP close, zero bytes returned) | Logged quietly at low severity (Info); **no alert notification** |
+| **Missing Origin-Verify Secret** | Edge Gateway `Nginx` | `return 444` (drops CDN-bypass attempts) | Low-noise metric/counter |
+| **Domain-Targeted Payloads** (`SQLi`, `XSS`, `RCE`, `/.env`) | `ModSecurity v3` + `OWASP CRS v4` | `HTTP 403 Forbidden` per request | High-signal security event forwarded to `Wazuh` SIEM |
+| **East-West / Pod Pivot Attempts** | `Cilium` eBPF `CiliumNetworkPolicy` | Kernel-level L3/L4 packet drop | Audited via `Hubble` drops |
+
+> **Design Principle**: `Wazuh` acts strictly as the **Detect & Correlate** engine (`Active Response` disabled cluster-wide). Enforcement happens inline at the proxy or eBPF datapath, never by mutating host `iptables`.
+
+---
+
+## 3. Implementing Silent `444` vs. Request-Level `403`
+
+### 3.1 Edge `Nginx` Server Block (Dropping Non-CDN & Raw-IP Probes)
+Automated internet scanners constantly sweep public IPv4 ranges for `/wp-login.php`, `/.git/config`, or `/boaform/admin/formLogin` using raw IP addresses. Returning `403 Forbidden` to those scanners wastes CPU, leaks server headers, and triggers noisy `HTTP 403` SIEM rules.
+
+Nginx's non-standard `444` status code closes the TCP connection immediately without sending headers or a body:
+
+```nginx
+# Validate CDN origin-verify header via map
+map $http_x_edge_secret $origin_allowed {
+    default 0;
+    "rotated-edge-secret-token" 1;
+}
+
+server {
+    listen 80 default_server;
+    listen 443 ssl http2 default_server;
+
+    # 1. Drop raw IP scans and unknown Host headers silently
+    if ($host != "origin.example.com") {
+        return 444;
+    }
+
+    # 2. Drop requests bypassing the CDN edge
+    if ($origin_allowed = 0) {
+        return 444;
+    }
+
+    # 3. Domain-validated requests proceed to ModSecurity CRS v4
+    modsecurity on;
+    location / {
+        proxy_pass http://k3s_ingress;
+    }
+}
+```
+
+### 3.2 Why `403` Is Reserved for Domain-Targeted Attacks
+Once a request passes both the `Host` check and the `X-Edge-Secret` check, we know it genuinely traversed the CDN targeting our public domain. At that point:
+- **ModSecurity v3 + OWASP CRS v4** inspects headers, query strings, and bodies, returning **`HTTP 403`** *only* for the offending request—never banning the CDN IP.
+- **Wazuh SIEM** ingests those `403` events as high-confidence alerts, knowing 100% of background raw-IP scanner noise has already been discarded at `444`.
+
+### 3.3 Real Edge Logs: `444` Noise Drops vs. `403` WAF Enforcement
+```log
+# /var/log/nginx/access.log — Raw IP / legacy router probes silently dropped (HTTP 444, 0 bytes)
+198.51.100.74 - - [11/Dec/2026:06:56:10 +0000] "GET /boaform/adminformLogout//boaform/admin/login.asp HTTP/1.0" 444 0 "-" "Mozilla/5.0" "-" proto="HTTP/1.0" tls="-" host="203.0.113.10"
+198.51.100.19 - - [11/Dec/2026:06:51:40 +0000] "GET / HTTP/1.1" 444 0 "-" "Mozilla/5.0 Chrome/123.0.0.0" "-" proto="HTTP/1.1" tls="TLSv1.3" host="203.0.113.10"
+
+# /var/log/nginx/error.log — Domain-validated request blocked by ModSecurity (HTTP 403)
+2026/12/11 04:06:46 [error] 602#602: *4495 [client 2001:db8:1420::d630] ModSecurity: Access denied with code 403 (phase 1). [id "900102"] [hostname "origin.example.com"] [uri "/threat/api/auth/verify"]
+```
+
+---
+
+## 4. Operational Results
+
+1. **Zero CDN Lockouts**: Edge PoP IPs are never blacklisted at the OS firewall level, even during sustained application-layer fuzzing.
+2. **Dramatic Alert Noise Reduction**: Raw-IP port/path probes vanish from critical SIEM dashboards while remaining searchable in archive logs.
+3. **Clear Incident Signal**: Every `403` alert in the security hub represents a real domain-targeted payload that actually reached the WAF rule engine.
+"""
+    },
+    "wazuh-siem-cloud-gateway-ssh-bruteforce-detection": {
+        "title": "Catching an Edge SSH Brute-Force via Homelab SIEM",
+        "excerpt": "Cloud firewall misconfigurations expose port 22. See how our Kubernetes-hosted Wazuh SIEM caught a Level 10 SSH brute-force attack in real time.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security"],
+            "tag": ["security", "kubernetes"]
+        },
+        "markdown": """## 1. The Alert That Shouldn't Have Existed
+
+While reviewing daily telemetry in our Kubernetes-hosted **Wazuh SIEM**, a cluster of **Rule Level 10** alerts suddenly fired:
+
+> `sshd: brute force trying to get access to the system. Non existent user.`
+
+The target host was our cloud edge gateway (`edge-gw-01`), which was supposed to have TCP port 22 closed to the public internet and accessible only over our WireGuard overlay mesh (`100.64.0.0/10`).
+
+---
+
+## 2. How the SIEM Caught What Cloud Firewall Reviews Missed
+
+![Wazuh SIEM Detecting SSH Brute-Force on Cloud Edge Gateway](/_emdash/api/media/file/diag-wazuh-siem-cloud-gateway-ssh-bruteforce-detection.png)
+
+1. **Continuous Agent Telemetry**: The `wazuh-agent` running on the cloud gateway streamed `/var/log/auth.log` events over the encrypted WireGuard tunnel directly to `wazuh-manager` inside the home k3s cluster.
+2. **Correlation Rule Trigger**: Within seconds of an automated botnet sweeping `203.0.113.0/24`, Wazuh correlated repeated invalid-user `sshd` failures (`admin`, `ubuntu`, `oracle`, `postgres`) into a Level 10 brute-force alert:
+
+```json
+{
+  "rule": {
+    "id": "5712",
+    "level": 10,
+    "description": "sshd: brute force trying to get access to the system.",
+    "groups": ["syslog", "sshd", "authentication_failures"],
+    "mitre": { "id": ["T1110"], "tactic": ["Credential Access"], "technique": ["Brute Force"] },
+    "firedtimes": 8
+  },
+  "agent": { "id": "001", "name": "edge-gw-01", "ip": "100.64.0.10" },
+  "full_log": "Sep 28 15:30:00 edge-gw-01 sshd[1234]: Failed password for invalid user admin from 203.0.113.195 port 45222 ssh2",
+  "data": { "srcip": "203.0.113.195", "srcport": "45222", "dstuser": "admin" },
+  "location": "/var/log/auth.log"
+}
+```
+
+3. **Root Cause Found Immediately**: Checking the cloud provider's instance firewall showed that a temporary maintenance rule allowing `0.0.0.0/0:22` had been left open. Because key-only authentication (`PasswordAuthentication no`) was enforced, no login succeeded—but without SIEM visibility, the exposed port would have remained unnoticed for months.
+
+---
+
+## 3. Permanent Remediation
+
+- **Restrict SSH to Overlay CIDR Only**: Remove `0.0.0.0/0:22` in both the cloud packet filter and host `ufw`/`nftables`, allowing SSH strictly from `100.64.0.0/10`.
+- **Keep Defense-in-Depth**: Never rely on a single cloud firewall checkbox—pair `PasswordAuthentication no` with centralized `Wazuh` log correlation so any accidental exposure is detected within minutes.
+"""
+    },
+    "homelab-miniature-soc-alert-nexus-auto-remediation": {
+        "title": "Miniature SOC: Alert Nexus & Auto-Remediation",
+        "excerpt": "Raw alert JSON floods kill incident response. Learn how Alert Nexus normalizes SIEM/Prometheus events into Notion with circuit-broken recovery.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "development"],
+            "tag": ["security", "kubernetes", "notion"]
+        },
+        "markdown": """## 1. Beyond Passive Dashboards: Why a Homelab Needs an Alert Hub
+
+Running Prometheus `Alertmanager`, `Wazuh` SIEM, and a `CTI` feed side-by-side quickly creates **fragmented alert fatigue**:
+- `Alertmanager` fires infrastructure alerts (`LonghornVolumeDegraded`, `KubeMemoryOvercommit`).
+- `Wazuh` fires security events (`ModSecurity 403`, `sshd` probes, audit anomalies).
+- Auto-remediation controllers attempt restarts or PVC cleanups when workloads wedge.
+
+Without a central router, every subsystem spams chat webhooks independently with no deduplication, no audit trail, and no circuit breaker.
+
+---
+
+## 2. Alert Nexus & Guarded Auto-Remediation Architecture
+
+![Miniature SOC Architecture: Alert Nexus, Notion Hub & Auto-Remediation](/_emdash/api/media/file/diag-homelab-miniature-soc-alert-nexus-auto-remediation.png)
+
+`Alert Nexus` acts as a unified FastAPI gateway sitting between telemetry sources and human/knowledge sinks:
+
+1. **Normalized Ingestion**: Receives webhooks from `Alertmanager`, `Wazuh`, and `Auto-Remediation` workers, deduplicating noisy bursts.
+2. **Structured Incident Ledger (`Notion`)**: Every significant firing alert or remediation action (`Restarted Keycloak StatefulSet`, `Deleted Stuck CNPG Replica PVC`, `Starting Volume FSCK Repair`) is recorded as a searchable item in a Notion Incident Hub database.
+3. **Circuit-Broken Auto-Remediation**: Automated recovery scripts are bounded by retry limits; if a pod or volume fails repeatedly within a window, the **Circuit Breaker trips** (`[FIRING: CRITICAL] [Auto-Remediation] Circuit Breaker Tripped`), halting automated restarts and escalating to a human operator.
+
+---
+
+## 3. Real Production Notifications (Normalized Across 3 Sources)
+
+Rather than describing abstract schemas, here are actual (anonymized) notifications produced by **Alert Nexus** in production—spanning Discord embeds, Notion Incident Hub payloads, Wazuh SIEM, and Prometheus Alertmanager.
+
+### 3.1 Auto-Remediation Circuit Breaker Tripped (Discord Embed + Notion Payload)
+When `keycloak/keycloak` hit `503` twice within 3,600 seconds, the auto-remediator tripped its circuit breaker and Alert Nexus dispatched an `@here` critical Discord embed alongside a Notion Incident Hub ticket:
+
+```text
+@here
+[Alert Nexus (AutoRemediator)]
+Title:   [FIRING: CRITICAL] [Auto-Remediation] Circuit Breaker Tripped: keycloak/keycloak
+Status:  `FIRING`   | Severity: `CRITICAL`   | Target: `keycloak`
+Ticket:  [Open Notion Ticket]
+Footer:  Alert Nexus • Source: AutoRemediator
+```
+
+```json
+{
+  "type": "keycloak_503_stuck",
+  "namespace": "keycloak",
+  "target": "keycloak",
+  "attempts": 2,
+  "reason": "Max attempts (2) reached within 3600s"
+}
+```
+
+### 3.2 Routine Auto-Remediation Action (Stuck CNPG Replica PVC Cleanup)
+Non-critical self-healing actions are still logged to Notion with `WARNING` severity for auditability:
+
+- **Ticket Title**: `[FIRING: WARNING] [Auto-Remediation] Deleted Stuck CNPG Replica PVC: keycloak/pg-keycloak-7`
+```json
+{
+  "namespace": "keycloak",
+  "cluster": "pg-keycloak",
+  "pvc": "pg-keycloak-7",
+  "age_seconds": 642
+}
+```
+
+### 3.3 Wazuh SIEM + ModSecurity CRS Alert (MITRE ATT&CK `T1083`)
+When an external scanner (`198.51.100.42`) triggered OWASP CRS rule `949110` on our edge gateway (`edge-gw-02`), Alert Nexus grouped the alert by `Rule ID + Agent + Source IP` and enriched it with MITRE ATT&CK metadata:
+
+- **Ticket Title**: `[WAZUH: WARNING] [edge-gw-02] ModSecurity rejected a query`
+```json
+{
+  "rule": {
+    "id": "31333",
+    "level": 7,
+    "description": "ModSecurity rejected a query",
+    "groups": ["nginx", "web", "modsecurity"],
+    "mitre": {
+      "id": ["T1083"],
+      "tactic": ["Discovery"],
+      "technique": ["File and Directory Discovery"]
+    }
+  },
+  "agent": { "id": "015", "name": "edge-gw-02", "ip": "100.64.0.14" },
+  "full_log": "ModSecurity: Access denied with code 403 (phase 2). Matched TX:BLOCKING_INBOUND_ANOMALY_SCORE (Value: 5) [id \"949110\"] [ver \"OWASP_CRS/4.25.2\"] [hostname \"gw.example.com\"] [uri \"/\"]",
+  "data": { "srcip": "198.51.100.42" }
+}
+```
+
+### 3.4 Prometheus Alertmanager Storage Alert (`LonghornVolumeDegraded`)
+```json
+{
+  "labels": {
+    "alertname": "LonghornVolumeDegraded",
+    "namespace": "longhorn-system",
+    "node": "worker-02",
+    "pod": "longhorn-manager-8whbf",
+    "pvc": "opencloud-pvc",
+    "pvc_namespace": "opencloud",
+    "severity": "warning",
+    "volume": "pvc-a1b2c3d4-0000-4000-8000-000000000001"
+  },
+  "annotations": {
+    "summary": "Longhorn volume degraded",
+    "description": "Longhorn volume (PVC: opencloud-pvc) in namespace opencloud is degraded for more than 10 minutes."
+  }
+}
+```
+
+---
+
+## 4. Why Circuit Breakers & Deduplication Matter in Self-Healing Systems
+
+Self-healing automation without a circuit breaker turns a minor transient error into a **destructive restart storm** (e.g., repeatedly deleting and recreating a replica PVC while a storage node is offline). By pairing `Alert Nexus` `Fingerprint`-based deduplication (`Status != Resolved` check before creating new Notion tickets, plus automatic `Resolved` transition on clear webhooks) with a hard trip threshold, the cluster handles routine single-fault hiccups automatically while escalating systemic faults cleanly.
+"""
+    },
+    "separating-human-1password-and-ai-container-git-signing-keys": {
+        "title": "Human 1Password vs. Scoped AI Container Git Keys",
+        "excerpt": "Forwarding desktop 1Password SSH agents into automation stalls on lock. Separate hardware-backed human signing from scoped container agent SSH keys.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "development"],
+            "tag": ["security", "tools"]
+        },
+        "markdown": """## 1. The Friction: Desktop-Bound SSH Agents vs. Automated Releases
+
+Using `1Password` (or hardware-backed SSH agents) for `git commit -S` and `git push` is great for human operators—every signature requires interactive desktop approval.
+
+However, when an AI coding agent or devcontainer workflow tries to push a verified release tag or merge a PR while the workstation is locked or unattended, forwarded agent sockets fail with:
+
+```text
+sign_and_send_pubkey: signing failed for ED25519 from agent: communication with agent failed
+```
+
+Disabling commit signing (`commit.gpgsign = false`) is the wrong answer—it erases cryptographic provenance. Sharing the human's personal key file unencrypted is equally undesirable.
+
+---
+
+## 2. Two-Identity Architecture: Host Human Key vs. Container AI Key
+
+![Separating Human 1Password Signing and Scoped Container AI Signing Keys](/_emdash/api/media/file/diag-separating-human-1password-and-ai-container-git-signing-keys.png)
+
+The clean solution is **identity separation** between the host and the workspace container:
+
+| Environment | SSH Auth & Signing Key | Control & Audit Trail | Best Used For |
+| :--- | :--- | :--- | :--- |
+| **Host Machine (Human)** | `1Password` SSH agent (`agent.sock`) | Interactive desktop/biometric approval per sign/push | Human-authored commits, final manual reviews |
+| **Workspace Container (AI)** | Dedicated `~/.ssh/id_ed25519_ai_agent` (`IdentityAgent none`) | Isolated in container volume, registered in `allowed_signers` + GitHub | Automated `develop` pushes, PR merges, release tagging |
+
+### 2.1 Container Isolation Configuration
+Inside the workspace container, `GIT_CONFIG_GLOBAL` points to a dedicated `gitconfig` with `commit.gpgsign = true` and `tag.gpgsign = true` using the container's own SSH signing key, while `~/.ssh/config` sets `IdentityAgent none` so it never blocks on the host's forwarded socket:
+
+```ini
+# Container ~/.ssh/config
+Host github.com
+    HostName github.com
+    User git
+    IdentityFile ~/.ssh/id_ed25519_ai_agent
+    IdentitiesOnly yes
+    IdentityAgent none
+```
+
+And in `allowed_signers`, both the human key and the AI agent key are explicitly listed so `git log --show-signature` verifies and distinguishes every commit:
+
+```text
+$ git log -1 --oneline --show-signature
+9871b43 Good "git" signature for bot@example.com with ED25519 key SHA256:<REDACTED_KEY_FINGERPRINT>
+docs(skills): record Cilium Gateway API + Tailscale datapath invariants
+```
+
+---
+
+## 3. Key Takeaways
+
+1. **Never weaken signing policy for automation**: Keep `commit.gpgsign = true` and `tag.gpgsign = true` enforced everywhere.
+2. **Give AI agents a distinct, revocable SSH identity**: If a container key ever needs rotation, you revoke one dedicated key without touching human credentials.
+3. **Preserve branch protection**: Even with an authenticated container key, enforce PR-only promotion (`develop -> main` via `--merge`) so automation can never bypass CI gates.
 """
     }
 }

@@ -628,6 +628,340 @@ def build_all():
         footer="Result: >95% edge cache hit ratio maintained across continuous deployments"
     )
 
+    files["why-authn-alone-loses-to-cve-fatigue-network-control-global-edge.svg"] = flow_diagram(
+        "Three Orthogonal Defense Planes: Global Edge, Network Mesh & AuthN/AuthZ",
+        "Shrinking internet reachability and lateral blast radius so CVEs become calm, scheduled maintenance",
+        [
+            {"title": "1. Global Edge", "badge": "EDGE", "color": C_CYAN, "arrow_label": "TLS", "lines": [
+                "• CloudFront TLS & WAF",
+                "• Blocks /_admin -> 403/404",
+                "• Origin-secret verification",
+                "• Absorbs bot/scan noise",
+            ]},
+            {"title": "2. Mesh & eBPF", "badge": "ACL", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "arrow_label": "L3/L4", "lines": [
+                "• Headscale/WG role ACLs",
+                "• *.example.internal only",
+                "• Cilium default-deny pods",
+                "• Strict DB/S3 port egress",
+            ]},
+            {"title": "3. App Auth", "badge": "OIDC", "color": C_INDIGO, "marker": "arr-indigo", "arrow_color": C_INDIGO, "arrow_label": "OK", "lines": [
+                "• Keycloak OIDC + RBAC",
+                "• Executes AFTER filtering",
+                "• Protects tenant state",
+                "• Zero public admin login",
+            ]},
+            {"title": "4. CVE Triage", "badge": "OPS", "color": C_AMBER, "lines": [
+                "• Public CRIT: 24h fix",
+                "• Internal-only: weekly",
+                "• Unfixable: reachability",
+                "• No 2 AM panic patching",
+            ]},
+        ],
+        footer="Result: AuthN/AuthZ becomes the inner lock while Global Edge + Network Control neutralize CVE reachability"
+    )
+
+    files["silent-tcp-drop-444-vs-domain-waf-403-edge-defense.svg"] = compare_diagram(
+        "Edge Enforcement: Silent HTTP 444 vs. Domain WAF HTTP 403",
+        "Wazuh acts strictly as Detect/SIEM while inline proxies drop raw-IP scanners silently",
+        {"title": "Raw-IP / Non-CDN Probes", "badge": "DROP 444", "color": C_AMBER, "lines": [
+            "• Host != origin.example.com",
+            "• Missing X-Edge-Secret header",
+            "• Nginx executes return 444",
+            "• Immediate TCP close, 0 bytes",
+            "• Logged quietly (no alert storm)",
+        ]},
+        {"title": "Domain-Targeted Payloads", "badge": "WAF 403", "color": C_GREEN, "lines": [
+            "• Valid CDN origin + domain Host",
+            "• ModSecurity v3 + OWASP CRS v4",
+            "• Request-level HTTP 403 block",
+            "• Never bans CDN edge PoP IPs",
+            "• High-signal Wazuh SIEM alert",
+        ]},
+        footer="Outcome: Zero CDN collateral outages, zero operator lockouts, and high-signal SIEM alerts"
+    )
+
+    files["decoupling-observability-storage-local-path-s3-and-etcd-safety.svg"] = flow_diagram(
+        "Three-Tier Storage Separation for Cluster & Observability Stability",
+        "Isolating etcd from high-churn TSDB writes and offloading logs/traces to MinIO S3",
+        [
+            {"title": "1. Transactional", "badge": "LONGHORN", "color": C_INDIGO, "arrow_label": "PITR", "lines": [
+                "• CNPG PostgreSQL & Keycloak",
+                "• Replicated block storage",
+                "• Barman Cloud S3 WAL",
+                "• Strict fsync durability",
+            ]},
+            {"title": "2. Metrics TSDB", "badge": "NVME", "color": C_CYAN, "arrow_label": "7d Cap", "lines": [
+                "• Prometheus on local-path",
+                "• Zero iSCSI/VXLAN overhead",
+                "• Bounded 15GB / 7d cap",
+                "• Cannot stall etcd nodes",
+            ]},
+            {"title": "3. Logs & Traces", "badge": "MINIO S3", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "arrow_label": "HA", "lines": [
+                "• Tempo & Loki on S3 buckets",
+                "• Stateless emptyDir WAL",
+                "• No 20Gi Longhorn PVCs",
+                "• Alertmanager replicas: 2",
+            ]},
+        ],
+        footer="Result: Longhorn rebuilds never trigger etcd quorum loss or observability I/O deadlocks"
+    )
+
+    files["internal-pki-step-ca-cert-manager-24h-certificate-rotation.svg"] = flow_diagram(
+        "Zero-Touch 24-Hour Internal PKI Rotation Pipeline",
+        "Automated short-lived TLS lifecycle via step-ca, cert-manager, and trust-manager",
+        [
+            {"title": "1. Step-CA Core", "badge": "PKI", "color": C_AMBER, "arrow_label": "JWK", "lines": [
+                "• Internal Root/Intermediate",
+                "• CNPG PostgreSQL backend",
+                "• Encrypted JWK provisioner",
+                "• Isolated pki namespace",
+            ]},
+            {"title": "2. cert-manager", "badge": "ROTATE", "color": C_CYAN, "arrow_label": "16h", "lines": [
+                "• ClusterIssuer: step-ca",
+                "• Certificate duration: 24h",
+                "• Auto-renewBefore: 8h",
+                "• Zero manual cert edits",
+            ]},
+            {"title": "3. Workloads", "badge": "TRUST", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• *.example.internal TLS",
+                "• trust-manager CA bundle",
+                "• Hot-reloaded by Traefik",
+                "• 24h max blast radius",
+            ]},
+        ],
+        footer="Result: Zero expired-cert outages and a strict 24-hour cryptographic exposure window"
+    )
+
+    files["longhorn-csi-49k-bind-mount-leak-enospc-postmortem.svg"] = flow_diagram(
+        "49,152 Stale CSI Bind Mounts -> Kernel ENOSPC Post-Mortem",
+        "How an EBUSY unmount on a Raw Block PVC cascaded into a node-wide containerd failure",
+        [
+            {"title": "1. EBUSY Fail", "badge": "VM", "color": C_AMBER, "arrow_label": "Retry", "lines": [
+                "• Raw Block VM PVC restart",
+                "• CSI NodeStage target busy",
+                "• Unmount aborted (EBUSY)",
+                "• Kubelet retries endlessly",
+            ]},
+            {"title": "2. Mount Storm", "badge": "49K", "color": C_RED, "marker": "arr-red", "arrow_color": C_RED, "arrow_label": "OOM", "lines": [
+                "• CSI stacks mount --bind",
+                "• 16,384x across 3 paths",
+                "• 49,152 /proc/mounts rows",
+                "• Longhorn Mgr hits 11.3GB",
+            ]},
+            {"title": "3. ENOSPC", "badge": "DOWN", "color": C_RED, "marker": "arr-red", "arrow_color": C_RED, "arrow_label": "Fix", "lines": [
+                "• Kernel mount limit hit",
+                "• overlayfs rejects start",
+                "• k3s stuck activating",
+                "• 1.3 TB disk still free",
+            ]},
+            {"title": "4. Guardrail", "badge": "SAFE", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• umount -l cleanup",
+                "• Alert > 2,000 mounts",
+                "• longhorn-mgr cap: 1Gi",
+                "• Engine upgrade limit: 1",
+            ]},
+        ],
+        footer="Lesson: Monitor /proc/mounts count and cap CSI manager memory to isolate block storms"
+    )
+
+    files["gitops-image-delivery-argocd-image-updater-semver.svg"] = flow_diagram(
+        "Tag-Driven GitOps Image Delivery (Zero CI Race)",
+        "Decoupling Git commits from GHCR image availability via argocd-image-updater newest-build",
+        [
+            {"title": "1. Tag Push", "badge": "GIT", "color": C_CYAN, "arrow_label": "CI/CD", "lines": [
+                "• develop: vX.Y.Z-rc.1",
+                "• main: vX.Y.Z (GA only)",
+                "• Never pre-bump values",
+                "• Signed tag triggers CD",
+            ]},
+            {"title": "2. GHCR Push", "badge": "BUILD", "color": C_INDIGO, "marker": "arr-indigo", "arrow_color": C_INDIGO, "arrow_label": "Poll", "lines": [
+                "• GitHub Actions builds",
+                "• Pushes verified digest",
+                "• SemVer + latest metadata",
+                "• Image ready in registry",
+            ]},
+            {"title": "3. Updater", "badge": "SYNC", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Strategy: newest-build",
+                "• Regex isolates STG/PROD",
+                "• Injects verified tag",
+                "• Zero ImagePullBackOff",
+            ]},
+        ],
+        footer="Invariant: ArgoCD only deploys container tags verified to exist in GHCR"
+    )
+
+    files["wazuh-siem-cloud-gateway-ssh-bruteforce-detection.svg"] = flow_diagram(
+        "Wazuh SIEM Detection of Cloud Edge SSH Brute-Force",
+        "Cross-cloud log correlation over WireGuard catches exposed firewall rules within seconds",
+        [
+            {"title": "1. Edge Probe", "badge": "SCAN", "color": C_RED, "marker": "arr-red", "arrow_color": C_RED, "arrow_label": "auth.log", "lines": [
+                "• Botnet sweeps TCP/22",
+                "• Leftover 0.0.0.0/0 rule",
+                "• Key-only auth holds line",
+                "• Invalid-user sshd logs",
+            ]},
+            {"title": "2. Wazuh SIEM", "badge": "DETECT", "color": C_AMBER, "marker": "arr-amber", "arrow_color": C_AMBER, "arrow_label": "Alert", "lines": [
+                "• Agent ships via WireGuard",
+                "• Level 10 rule correlated",
+                "• Instant operator alert",
+                "• Zero blind-spot exposure",
+            ]},
+            {"title": "3. Lock Down", "badge": "FIXED", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Drop 0.0.0.0/0:22 rule",
+                "• Restrict to 100.64.0.0/10",
+                "• Host UFW + Cloud FW sync",
+                "• Continuous audit active",
+            ]},
+        ],
+        footer="Result: Centralized SIEM turns accidental cloud firewall drift into an immediate, low-impact fix"
+    )
+
+    files["homelab-miniature-soc-alert-nexus-auto-remediation.svg"] = flow_diagram(
+        "Miniature SOC: Alert Nexus & Circuit-Broken Auto-Remediation",
+        "Normalizing Prometheus, Wazuh, and recovery events into Notion with safe retry bounds",
+        [
+            {"title": "1. Telemetry", "badge": "SRC", "color": C_CYAN, "arrow_label": "Hook", "lines": [
+                "• Alertmanager HA (k8s)",
+                "• Wazuh SIEM (WAF/OS)",
+                "• Self-healing watchdogs",
+                "• CTI feed triggers",
+            ]},
+            {"title": "2. Alert Nexus", "badge": "HUB", "color": C_INDIGO, "marker": "arr-indigo", "arrow_color": C_INDIGO, "arrow_label": "Route", "lines": [
+                "• FastAPI deduplication",
+                "• Severity normalization",
+                "• Notion Incident DB sync",
+                "• Concise Discord digest",
+            ]},
+            {"title": "3. Guardrails", "badge": "SAFE", "color": C_AMBER, "marker": "arr-amber", "arrow_color": C_AMBER, "lines": [
+                "• Bounded auto-restarts",
+                "• Circuit Breaker trips",
+                "• Halts PVC/pod loops",
+                "• Escalates to operator",
+            ]},
+        ],
+        footer="Result: Routine single-fault recovery is automated while systemic loops halt safely"
+    )
+
+    files["heterogeneous-k3s-arm64-amd64-placement-memory-governance.svg"] = flow_diagram(
+        "Mixed-Arch k3s Scheduling & 36-Namespace Memory Governance",
+        "Protecting constrained ARM64 nodes with capability guards while keeping amd64 failover flexible",
+        [
+            {"title": "1. Arch Guard", "badge": "HARD", "color": C_AMBER, "arrow_label": "amd64", "lines": [
+                "• nodeSelector: arch=amd64",
+                "• Blocks CNPG & Trivy jobs",
+                "• Blocks OBI & virt-handler",
+                "• Protects 3.8Gi edge-arm64",
+            ]},
+            {"title": "2. Soft Affinity", "badge": "SOFT", "color": C_CYAN, "arrow_label": "w=100", "lines": [
+                "• preferred hostname weight",
+                "• Balances worker-01 / 02",
+                "• Allows drain failover",
+                "• Zero stuck Pending pods",
+            ]},
+            {"title": "3. Memory Caps", "badge": "36 NS", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• LimitRange in 36 NS",
+                "• LLM / Wazuh / Tempo caps",
+                "• Swappiness=1 (0B swap)",
+                "• Stable ctrl-01 headroom",
+            ]},
+        ],
+        footer="Result: Heterogeneous hardware coexists without OOM storms or single-node pinning"
+    )
+
+    files["stateless-cms-minio-s3-out-of-image-rasterized-media.svg"] = flow_diagram(
+        "Stateless CMS Pipeline: Out-of-Image Sharp Rasterization + MinIO S3",
+        "Eliminating image-bundled containers and RWO PVCs via build-outside rasterization and S3",
+        [
+            {"title": "1. SVG Stage", "badge": "HOST", "color": C_INDIGO, "arrow_label": "Sharp", "lines": [
+                "• Diagrams & 1280x800 cards",
+                "• Stored in ignored uploads/",
+                "• Zero files in public/",
+                "• Zero bloat in Docker img",
+            ]},
+            {"title": "2. Rasterize", "badge": "PNG", "color": C_CYAN, "arrow_label": "S3", "lines": [
+                "• 144 DPI PNG + 88% JPEG",
+                "• Avoids SVG attachment CSP",
+                "• Deterministic ULID keys",
+                "• SHA-256 content hashes",
+            ]},
+            {"title": "3. Stateless", "badge": "MINIO", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Synced to s3://emdash",
+                "• persistence.enabled=false",
+                "• Inline + immutable CDN",
+                "• RollingUpdate enabled",
+            ]},
+        ],
+        footer="Result: Clean container images, zero RWO PVCs, and instant immutable edge caching"
+    )
+
+    files["separating-human-1password-and-ai-container-git-signing-keys.svg"] = compare_diagram(
+        "Two-Identity Git Signing: Host 1Password vs. Container AI Key",
+        "Maintaining strict cryptographic commit/tag provenance without stalling on desktop lock prompts",
+        {"title": "Host Machine (Human)", "badge": "1PASSWORD", "color": C_CYAN, "lines": [
+            "• Desktop 1Password SSH agent",
+            "• Interactive biometric approval",
+            "• Used for manual human work",
+            "• Stalls if workstation locked",
+            "• Registered in allowed_signers",
+        ]},
+        {"title": "Workspace Container (AI)", "badge": "SCOPED KEY", "color": C_GREEN, "lines": [
+            "• Dedicated id_ed25519_ai_agent",
+            "• IdentityAgent none (no stall)",
+            "• commit.gpgsign & tag.gpgsign",
+            "• Scoped, independently revocable",
+            "• PR-gated main branch rules",
+        ]},
+        footer="Outcome: 100% signed commits & tags with clear human vs. AI audit attribution"
+    )
+
+    files["cnpg-barman-cloud-plugin-migration-sequential-backups.svg"] = flow_diagram(
+        "CNPG Barman Cloud Plugin v0.16.0 & Sequential Backup Flow",
+        "Zero-downtime migration from deprecated barmanObjectStore across 11 PostgreSQL clusters",
+        [
+            {"title": "1. Plugin", "badge": "v0.16", "color": C_INDIGO, "arrow_label": "CRD", "lines": [
+                "• plugin-barman-cloud",
+                "• Guarded with arch=amd64",
+                "• ObjectStore per namespace",
+                "• Replaces barmanObjectStore",
+            ]},
+            {"title": "2. WAL Stream", "badge": "PITR", "color": C_CYAN, "arrow_label": "Weekly", "lines": [
+                "• Continuous WAL to MinIO",
+                "• Zero DB restart needed",
+                "• All 11 clusters healthy",
+                "• Minute-level recovery",
+            ]},
+            {"title": "3. Sequential", "badge": "C=1", "color": C_GREEN, "marker": "arr-green", "arrow_color": C_GREEN, "lines": [
+                "• Single CronJob queue",
+                "• Backup CR method: plugin",
+                "• Waits for each completion",
+                "• Zero I/O backup storms",
+            ]},
+        ],
+        footer="Result: All 11 CNPG clusters backed up via Barman Plugin without I/O contention"
+    )
+
+    files["cilium-gateway-api-tailscale-envoy-kernel-rp-filter.svg"] = svg_wrap(
+        960, 470,
+        "Cilium Gateway API over Tailscale: Boundary & 4 Kernel Traps",
+        "Unified edge ModSecurity v3 (phase:1) + Cilium Envoy (hostNetwork: true) datapath and Linux RPF fixes",
+        "\n  ".join([
+            card(28, 102, 162, 130, "1. CDN Edge", ["TLS termination", "Public entrypoint", "www.example.com"], C_INDIGO, badge_text="HTTPS"),
+            arrow(190, 167, 224, 167, C_CYAN, "arr-cyan", "443"),
+            card(224, 102, 220, 130, "2. Outer Proxy", ["ModSecurity v3 phase:1", "Rules 900101-900105", "403 Admin/Method Block"], C_AMBER, badge_text="WAF"),
+            arrow(444, 167, 480, 167, C_CYAN, "arr-cyan", "VPN"),
+            card(480, 102, 220, 130, "3. Cilium Envoy", ["hostNetwork: true (80/443)", "Gateway / HTTPRoute", "BackendTLSPolicy"], C_CYAN, badge_text="L7"),
+            arrow(700, 167, 736, 167, C_GREEN, "arr-green", "eBPF"),
+            card(736, 102, 196, 130, "4. Pod Workloads", ["CNP: fromEntities", "  - ingress", "Zero Traefik CRDs"], C_GREEN, badge_text="CNP"),
+
+            '<text x="32" y="266" font-family="Inter, system-ui, sans-serif" font-size="13" font-weight="700" fill="#f8fafc">The 4 Linux Kernel &amp; Policy-Routing Traps Solved During Cutover</text>',
+
+            card(28, 282, 214, 148, "Trap 1: Local Pod 503", ["lxc* accept_local = 0", "drops MARK 0x200 replies", "Fix: all/default = 1"], C_RED, badge_text="T1"),
+            card(258, 282, 214, 148, "Trap 2: SYN-RECV Hang", ["all.src_valid_mark = 1 +", "tailscale0.rp_filter = 1", "Fix: all=0, tailscale0=2"], C_RED, badge_text="T2"),
+            card(488, 282, 214, 148, "Trap 3: Envoy Egress", ["fwmark 0x80a00 hits", "Tailscale rule 5210", "Fix: ip rule 5201 -> 52"], C_AMBER, badge_text="T3"),
+            card(718, 282, 214, 148, "Trap 4: Zombie DNAT", ["Old KUBE-SERVICES", "chains survive disable", "Fix: Flush KUBE-*"], C_INDIGO, badge_text="T4"),
+        ])
+    )
+
     thumbs = {
         "traefik-v3-coraza-wasm-segv-troubleshooting": thumbnail_svg(
             "Security / WAF",
@@ -740,6 +1074,97 @@ def build_all():
             "Kernel-level HTTP/gRPC spans across heterogeneous nodes",
             ["ebpf", "tempo", "opentelemetry"],
             C_INDIGO, "pulse"
+        ),
+        "why-authn-alone-loses-to-cve-fatigue-network-control-global-edge": thumbnail_svg(
+            "Security / Architecture",
+            ["Why AuthN Alone", "Loses to CVE Fatigue"],
+            "Global edge boundaries, mesh ACLs, and calm vulnerability triage",
+            ["security", "zero-trust", "cve-triage"],
+            C_AMBER, "shield"
+        ),
+        "silent-tcp-drop-444-vs-domain-waf-403-edge-defense": thumbnail_svg(
+            "Edge / WAF",
+            ["Silent 444 Drops", "vs. Domain WAF 403"],
+            "Eliminating alert fatigue and CDN lockouts at the edge gateway",
+            ["waf", "nginx-444", "wazuh"],
+            C_AMBER, "shield"
+        ),
+        "decoupling-observability-storage-local-path-s3-and-etcd-safety": thumbnail_svg(
+            "Storage / Reliability",
+            ["Decoupling Metrics", "and Trace Storage", "from etcd Disks"],
+            "Separating local-path NVMe, MinIO S3, and Alertmanager HA",
+            ["prometheus", "tempo-s3", "etcd"],
+            C_CYAN, "stack"
+        ),
+        "internal-pki-step-ca-cert-manager-24h-certificate-rotation": thumbnail_svg(
+            "PKI / Automation",
+            ["Zero-Touch 24-Hour", "Internal TLS", "Rotation"],
+            "Automated short-lived certificates with step-ca and cert-manager",
+            ["step-ca", "cert-manager", "pki"],
+            C_GREEN, "shield"
+        ),
+        "longhorn-csi-49k-bind-mount-leak-enospc-postmortem": thumbnail_svg(
+            "Postmortem / Storage",
+            ["49,152 Stale Mounts", "and Kernel ENOSPC", "With 1.3 TB Free"],
+            "Debugging a KubeVirt Raw Block CSI bind-mount loop and OOM",
+            ["longhorn", "kubevirt", "postmortem"],
+            C_RED, "stack"
+        ),
+        "gitops-image-delivery-argocd-image-updater-semver": thumbnail_svg(
+            "GitOps / Delivery",
+            ["Zero-Race GitOps", "with argocd-image-", "updater & SemVer"],
+            "Decoupling Helm chart syncs from GHCR build timing",
+            ["argocd", "gitops", "semver"],
+            C_CYAN, "pulse"
+        ),
+        "wazuh-siem-cloud-gateway-ssh-bruteforce-detection": thumbnail_svg(
+            "SIEM / Incident",
+            ["Catching an Edge", "SSH Brute-Force", "via Homelab SIEM"],
+            "Cross-cloud Wazuh log correlation over WireGuard tunnels",
+            ["wazuh", "siem", "ssh"],
+            C_AMBER, "shield"
+        ),
+        "homelab-miniature-soc-alert-nexus-auto-remediation": thumbnail_svg(
+            "SecOps / Platform",
+            ["Miniature SOC:", "Alert Nexus & Safe", "Auto-Remediation"],
+            "Normalizing alerts to Notion with circuit-broken recovery",
+            ["alert-nexus", "notion", "secops"],
+            C_INDIGO, "pulse"
+        ),
+        "heterogeneous-k3s-arm64-amd64-placement-memory-governance": thumbnail_svg(
+            "Kubernetes / Governance",
+            ["Mixed-Arch k3s", "Placement & Memory", "Governance"],
+            "Guarding constrained ARM64 nodes across 36 namespaces",
+            ["k3s", "arm64", "limitrange"],
+            C_CYAN, "mesh"
+        ),
+        "stateless-cms-minio-s3-out-of-image-rasterized-media": thumbnail_svg(
+            "Platform / Storage",
+            ["Stateless SSR CMS", "with Out-of-Image", "MinIO S3 Media"],
+            "Sharp SVG rasterization and zero-PVC Kubernetes rollout",
+            ["emdash", "minio-s3", "stateless"],
+            C_GREEN, "stack"
+        ),
+        "separating-human-1password-and-ai-container-git-signing-keys": thumbnail_svg(
+            "Security / DevOps",
+            ["Human 1Password vs.", "Scoped AI Container", "Git Signing Keys"],
+            "Keeping cryptographic provenance without blocking automation",
+            ["ssh-signing", "gitops", "security"],
+            C_AMBER, "shield"
+        ),
+        "cnpg-barman-cloud-plugin-migration-sequential-backups": thumbnail_svg(
+            "Data / PostgreSQL",
+            ["CNPG Barman Cloud", "Plugin v0.16.0 &", "Sequential Backups"],
+            "Zero-downtime migration across 11 clusters without I/O storms",
+            ["cnpg", "barman-plugin", "backup"],
+            C_CYAN, "stack"
+        ),
+        "cilium-gateway-api-tailscale-envoy-kernel-rp-filter": thumbnail_svg(
+            "Networking / Kernel",
+            ["Cilium Gateway API", "over Tailscale:", "4 Kernel Traps"],
+            "Debugging SYN-RECV drops, src_valid_mark, rp_filter, and fwmark 0x200",
+            ["cilium", "gateway-api", "tailscale"],
+            C_CYAN, "mesh"
         ),
     }
 

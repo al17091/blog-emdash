@@ -1120,7 +1120,7 @@ WWWDistribution:
         ResponseHeadersPolicyId: !Ref WWWResponseHeadersPolicy
 ```
 
-### 4.2 Next.js Header Configuration (`threat_harvester/web`)
+### 4.2 Next.js Header Configuration (`apps/web`)
 In `next.config.mjs`, we enforce origin revalidation on SSR documents while leaving webpack/turbopack chunks under immutable caching:
 
 ```javascript
@@ -1261,7 +1261,7 @@ We deployed a baseline `LimitRange` across all 36 active namespaces, set `vm.swa
 | `tempo` / `loki` (`singleBinary` + sidecar) | `3Gi` / `3Gi` | `2Gi` / `1536Mi + 256Mi` | Matches 24h trace / 30d log retention |
 | `keycloak` (`req` / `lim`) | `1500Mi` / `2500Mi` | `768Mi` / `1536Mi` | Actual RSS ~650 MiB |
 | `longhorn-manager` (DaemonSet) | `3Gi` | `1Gi` | Actual RSS ~280 MiB |
-| KubeVirt Router VM (`deverticulum`) | Unbounded (old VMI) | `3Gi` | Explicit Tier-5 cap + `runStrategy: Always` |
+| KubeVirt Tor Proxy VM (`tor-gateway-vm`) | Unbounded (old VMI) | `3Gi` | Explicit Tier-5 cap + `runStrategy: Always` |
 
 ---
 
@@ -1323,6 +1323,694 @@ We scoped **Rule 6b** to `level: Request` exclusively for `pods`, `deployments`,
 1. **Always couple storage chart upgrades with throttled engine upgrades** (`concurrent-automatic-engine-upgrade-per-node-limit: "1"`).
 2. **Scope Kubernetes audit `Request` logging to workload kinds** rather than logging every CRD status patch at `RequestResponse`.
 3. **Separate architecture capability (`amd64`) from soft node preferences** so heterogeneous clusters stay balanced without sacrificing HA failover.
+"""
+    },
+    "decoupling-observability-storage-local-path-s3-and-etcd-safety": {
+        "title": "Decoupling Observability Storage from etcd Disks",
+        "excerpt": "Sharing distributed block storage between Prometheus, Loki, and etcd causes iSCSI stalls. Separate local-path NVMe, MinIO S3, and HA Alertmanager.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["kubernetes", "security"]
+        },
+        "markdown": """## 1. The Hidden Danger of "Put Everything on Distributed Block Storage"
+
+When building a Kubernetes cluster with distributed block storage (`Longhorn`), it is tempting to use the same default `StorageClass` for every StatefulSet: databases, application uploads, Prometheus TSDB, Loki chunks, and Tempo trace blocks.
+
+In a converged cluster where control-plane nodes also host storage replicas, that uniformity creates a **catastrophic failure coupling**:
+
+1. **High-Churn Telemetry Saturation**: Prometheus compactions and Loki log ingestion generate continuous random and sequential write I/O across `open-iscsi` virtual block devices.
+2. **iSCSI Transient Stalls**: Under replica rebuilds or WAN latency jitter, a single stalled iSCSI write can trigger SCSI `critical medium error`, causing the Linux kernel to remount the underlying `ext4` filesystem Read-Only (`Aborting journal`).
+3. **etcd `fsync` Starvation**: Pods stuck in uninterruptible `D-state` I/O wait compete with `etcd` on the same node, pushing `etcd` `fsync` latency past leader election thresholds and collapsing the Kubernetes API.
+
+---
+
+## 2. Three-Tier Storage Separation Architecture
+
+![Three-Tier Storage Separation for Databases, Metrics, and Traces](/_emdash/api/media/file/diag-decoupling-observability-storage-local-path-s3-and-etcd-safety.png)
+
+To break this failure domain, storage must be matched to **durability requirements** and **write patterns**:
+
+| Workload Class | Retention / SLA | Storage Backend | Rationale |
+| :--- | :--- | :--- | :--- |
+| **Transactional DBs** (`CNPG` PostgreSQL, `Keycloak`) | Permanent + PITR | `Longhorn` replicated block + `Barman Cloud` S3 WAL | Requires synchronous durability, snapshots, and cross-node failover |
+| **High-Churn Metrics** (`Prometheus` TSDB) | 7 days / 15 GB | `local-path` (host NVMe/SSD) | Zero iSCSI/VXLAN overhead; cannot stall `etcd` via Longhorn rebuilds |
+| **Logs & Traces** (`Loki`, `Tempo`) | 24h–30d | **Object Storage (`MinIO` / `S3`)** + `emptyDir` WAL | Eliminates 20–40 GiB Longhorn PVCs; decouples compaction from node disks |
+
+---
+
+## 3. Concrete Configuration Patterns
+
+### 3.1 Prometheus on `local-path` with Bounded Retention
+By pinning Prometheus to `local-path` on a dedicated worker node with an explicit `retentionSize` (`15GB`) and `retention` (`7d`), TSDB compaction never touches the distributed block layer:
+
+```yaml
+prometheus:
+  prometheusSpec:
+    retention: 7d
+    retentionSize: 15GB
+    storageSpec:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: local-path
+          accessModes: ["ReadWriteOnce"]
+          resources:
+            requests:
+              storage: 20Gi
+```
+
+### 3.2 Tempo & Loki Stateless via MinIO S3
+For traces (`Tempo`) and logs (`Loki`), moving block storage to an S3-compatible endpoint (`MinIO`) removes the StatefulSet PVC requirement for long-lived blocks entirely:
+
+```yaml
+# Tempo Helm values: stateless S3 trace backend + emptyDir WAL
+persistence:
+  enabled: false
+
+tempo:
+  retention: 24h
+  extraArgs:
+    config.expand-env: "true"
+  extraEnvFrom:
+    - secretRef:
+        name: tempo-s3-secret
+  storage:
+    trace:
+      backend: s3
+      s3:
+        bucket: tempo-traces
+        endpoint: minio.minio.svc.cluster.local:9000
+        access_key: "${TEMPO_S3_ACCESS_KEY}"
+        secret_key: "${TEMPO_S3_SECRET_KEY}"
+        insecure: true
+      wal:
+        path: /var/tempo/wal
+```
+
+### 3.3 Alertmanager HA (`replicas: 2`)
+Finally, observability resilience is incomplete if your alerting router is a single pod on the same node being drained. Scaling `Alertmanager` to `replicas: 2` with gossip clustering ensures alert deduplication and delivery survive single-node restarts:
+
+```text
+$ kubectl get pvc -n monitoring
+NAME                                                      CAPACITY   STORAGECLASS         AGE
+kube-prometheus-stack-grafana                             5Gi        longhorn-replica-1   48d
+prometheus-kube-prometheus-stack-prometheus-db-...-0      20Gi       local-path           41h
+storage-loki-0                                            20Gi       local-path           21d
+
+$ kubectl get pods -n monitoring -l app.kubernetes.io/name=alertmanager -o wide
+NAME                                                READY   STATUS    NODE
+alertmanager-kube-prometheus-stack-alertmanager-0   2/2     Running   worker-01
+alertmanager-kube-prometheus-stack-alertmanager-1   2/2     Running   edge-arm64
+```
+
+---
+
+## 4. Key Takeaways
+
+1. **Never share distributed iSCSI storage between `etcd` nodes and high-churn TSDB workloads**.
+2. **Use `local-path` for short-lived, high-IOPS Prometheus metrics** with strict `retentionSize` caps.
+3. **Offload logs and traces to S3/MinIO** so observability pods become lightweight, easily rescheduled workloads rather than heavy PVC anchors.
+"""
+    },
+    "internal-pki-step-ca-cert-manager-24h-certificate-rotation": {
+        "title": "Zero-Touch 24-Hour Internal TLS with Step-CA",
+        "excerpt": "Long-lived self-signed certs expire at the worst moment. Automate 24-hour internal TLS rotation across Kubernetes with step-ca and cert-manager.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "infrastructure"],
+            "tag": ["kubernetes", "security"]
+        },
+        "markdown": """## 1. Why Long-Lived Internal Certificates Always Break
+
+Every internal platform starts with the same shortcut: generate a 1-year or 10-year self-signed TLS certificate, drop it into a Kubernetes `Secret`, and promise to rotate it before it expires.
+
+Inevitably, two things happen:
+- **Silent Expiration**: Manual renewal is forgotten, breaking internal gRPC, OIDC, or Ingress endpoints overnight.
+- **Unbounded Compromise Window**: If a private key leaks from a container or backup, a 365-day certificate remains valid for months without complex CRL/OCSP infrastructure.
+
+The antidote is **short-lived certificates (24 hours)** issued and renewed automatically by `cert-manager` backed by an internal `step-ca` instance.
+
+---
+
+## 2. Automated 24-Hour Internal PKI Architecture
+
+![Automated 24-Hour Internal PKI with Step-CA and cert-manager](/_emdash/api/media/file/diag-internal-pki-step-ca-cert-manager-24h-certificate-rotation.png)
+
+In this architecture:
+1. **`step-ca` (Internal CA)** runs inside a dedicated `pki` namespace backed by PostgreSQL (`CNPG`) for certificate serial tracking and an encrypted JWK provisioner.
+2. **`step-issuer` / `ClusterIssuer`** connects `cert-manager` to `step-ca` using the JWK provisioner key stored in a Kubernetes `Secret`.
+3. **Application `Certificate` resources** request `duration: 24h` and `renewBefore: 8h`—meaning every internal TLS certificate rotates automatically every **16 hours** with zero human intervention.
+
+---
+
+## 3. Declarative Configuration
+
+### 3.1 ClusterIssuer & Short-Lived Certificate Spec
+Every internal service (`*.example.internal`) simply declares a `Certificate` referencing the internal `ClusterIssuer`:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: app-internal-tls
+  namespace: web-prod
+spec:
+  secretName: app-internal-tls-secret
+  duration: 24h
+  renewBefore: 8h
+  issuerRef:
+    name: step-ca-issuer
+    kind: ClusterIssuer
+  dnsNames:
+    - app.example.internal
+```
+
+### 3.2 Operational Invariants for Safe Rotation
+1. **Sync the Provisioner JWK via IaC**: If `step-ca`'s `ca.json` JWK key is regenerated during a DB reset, `cert-manager`'s `step-ca-provisioner-password` `Secret` must be synchronized atomically; otherwise `cert-manager` fails with `provisioner not found` or `invalid JWK`.
+2. **Distribute the Root CA Globally**: Pair `step-ca` with `trust-manager` (`Bundle` CRD) so every namespace automatically receives the internal Root CA `ConfigMap` for pod-to-pod TLS verification.
+3. **Never Bypass `cert-manager` with Manual `step` CLI Secrets**: Keep all Ingress and mTLS secrets owned by `Certificate` CRs so `kubectl get certificates -A` gives a single source of truth for expiration and `Ready` status.
+
+---
+
+## 4. Key Takeaways
+
+1. **Make 24-hour lifetimes the default**: Short-lived certificates turn key revocation from an emergency into a non-event—every leaf cert expires within a single day.
+2. **Automate both issuance and trust distribution**: `step-ca` + `cert-manager` handles leaf rotation, while `trust-manager` ensures workloads trust the internal Root CA without custom Docker images.
+3. **Verify rotation health continuously**: Alert on `certmanager_certificate_ready_status == 0` rather than waiting for expiration, catching provisioner mismatches 8 hours before any certificate expires:
+
+```text
+$ kubectl describe certificate -n gateway-system lab-gateway-tls
+Status:
+  Conditions:
+    Type:     Ready
+    Status:   True
+    Reason:   Ready
+    Message:  Certificate is up to date and has not expired
+  Not Before:    2026-12-11T00:15:42Z
+  Not After:     2026-12-12T00:16:42Z
+  Renewal Time:  2026-12-11T16:16:22Z
+```
+"""
+    },
+    "longhorn-csi-49k-bind-mount-leak-enospc-postmortem": {
+        "title": "Post-Mortem: 49,152 CSI Mounts & Kernel ENOSPC",
+        "excerpt": "A KubeVirt raw block unmount failure leaked 49,152 /proc/mounts entries, bloated Longhorn to 11.3 GB RAM, and broke overlayfs with 1.3 TB disk free.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["kubernetes", "security"]
+        },
+        "markdown": """## 1. Incident Overview: `No space left on device` With 1.3 TB Free
+
+During a routine check, internal HTTPS endpoints stopped responding and `k3s.service` entered a permanent `activating (start)` crash loop on the primary control-plane node (`ctrl-01`).
+
+Inspecting `systemctl status k3s` and `journalctl -u k3s` revealed a baffling `containerd` startup error alongside massive memory/task pressure:
+
+```text
+$ systemctl status k3s.service
+● k3s.service - Lightweight Kubernetes
+     Active: activating (start) since Sun 2026-10-25 04:22:15 JST; 4h 49min ago
+      Tasks: 1646
+     Memory: 1.8G (peak: 8.2G, swap: 590.4M, swap peak: 6.8G)
+
+failed to create io.containerd.snapshotter.v1.overlayfs service:
+failed to mount overlay for snapshot "overlayfs-invalid-check": err: no space left on device
+
+# Longhorn CSI node plugin log:
+NodeStageVolume: rpc error: code = Internal desc = failed to remove mount target
+"/var/lib/kubelet/plugins/kubernetes.io/csi/volumeDevices/staging/pvc-a1b2c3d4-0000-4000-8000-000000000042/...": device or resource busy
+```
+
+Yet checking physical capacity showed **1.3 TB of free disk space** (`df -h`) and **960 million free inodes** (`df -i`). The node was not out of disk—it was out of Linux kernel mount table capacity.
+
+---
+
+## 2. Root Cause Chain: Raw Block EBUSY -> Bind-Mount Storm -> Kernel ENOSPC
+
+![49,152 CSI Bind-Mount Leak and ENOSPC Failure Chain](/_emdash/api/media/file/diag-longhorn-csi-49k-bind-mount-leak-enospc-postmortem.png)
+
+1. **KubeVirt Raw Block Unmount Failure (`EBUSY`)**: When a KubeVirt VM using a Longhorn `VolumeMode: Block` PVC restarted, the CSI node plugin failed to remove the staging target with `device or resource busy`.
+2. **Kubelet Retry Loop Stack-Mounting**: On every Kubelet reconciliation retry, the CSI driver executed `mount --bind` on top of the uncleaned target path without detecting the existing bind mount.
+3. **49,152 Duplicate `/proc/mounts` Entries**: Three CSI paths (`staging`, `publish`, and `/dev/` block device paths) accumulated **16,384 duplicate mounts each**—totaling **49,152 stale mounts** on a host whose normal `/proc/mounts` count is ~750.
+4. **Longhorn Manager 11.3 GB Memory Leak + Kernel Limit**: Scanning nearly 50,000 mounts and reconciliation errors pushed `longhorn-manager` to **11.3 GB RAM**, while Linux hit kernel mount/propagation limits and rejected new `overlayfs` mounts with `ENOSPC`.
+
+---
+
+## 3. Recovery & Permanent Guardrails
+
+### 3.1 Emergency Recovery
+1. Stop `k3s` on the affected node and lazy-unmount (`umount -l`) the recursive CSI `volumeDevices` paths until `/proc/mounts` returns below 1,000 lines.
+2. Restart `k3s.service` so `containerd` `overlayfs` initializes cleanly.
+
+### 3.2 Permanent Recurrence Prevention
+- **Mount-Table Leak Alerting**: Monitor `node_filesystem_mount_count` (or `/proc/mounts` line count) in Prometheus and fire an alert if any node exceeds **2,000 mounts**.
+- **Explicit Memory Caps**: Bound `longhorn-manager` (`1Gi`) so a CSI reconciliation storm cannot OOM-kill `etcd` or `kube-apiserver` on the same node.
+- **Throttled Engine Upgrades**: Keep `concurrent-automatic-engine-upgrade-per-node-limit: "1"` so Longhorn never detaches/reattaches multiple VM block devices simultaneously.
+"""
+    },
+    "gitops-image-delivery-argocd-image-updater-semver": {
+        "title": "Zero-Race GitOps with argocd-image-updater",
+        "excerpt": "Pre-bumping Helm tags before CI finishes causes ImagePullBackOff storms. Standardize on argocd-image-updater newest-build and strict SemVer tags.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["development", "infrastructure"],
+            "tag": ["kubernetes", "tools"]
+        },
+        "markdown": """## 1. The Anti-Pattern: Pre-Bumping `values.yaml` Before CI Finishes
+
+A common GitOps trap is committing `image.tag: "0.2.7"` into a Helm chart *before* the container image build pipeline finishes pushing `:0.2.7` to the registry (`GHCR`). ArgoCD syncs the Git commit within seconds, schedules the new Pod, and immediately hits `ImagePullBackOff` while GitHub Actions is still compiling layers.
+
+---
+
+## 2. Tag-Driven Build + `argocd-image-updater` (`newest-build`)
+
+![GitOps Tag-Driven CI Build and argocd-image-updater Flow](/_emdash/api/media/file/diag-gitops-image-delivery-argocd-image-updater-semver.png)
+
+Instead of letting humans or scripts pre-bump tags in Git, we invert the control flow:
+
+1. **Tag Push Triggers Build**: Pushing `vX.Y.Z-rc.1` (staging on `develop`) or `vX.Y.Z` (production on `main`) triggers GitHub Actions to build and push the image to `GHCR`.
+2. **Verified Discovery Only**: `argocd-image-updater` polls `GHCR` using `update-strategy: newest-build` and **only** injects `image.repository` / `image.tag` into the ArgoCD `Application` after the tag actually exists in the registry:
+
+```log
+time="2026-12-11T07:12:20Z" level=info msg="New image ghcr.io/example-org/cti-platform:api-0.2.7-rc.1 already set in spec" application=argocd/cti-platform-stg image_alias=api
+time="2026-12-11T07:12:20Z" level=info msg="New image ghcr.io/example-org/cti-platform:api-0.2.6 already set in spec" application=argocd/cti-platform-prod image_alias=api
+time="2026-12-11T07:12:21Z" level=info msg="New image ghcr.io/example-org/cti-platform:worker-0.2.6 already set in spec" application=argocd/cti-platform-prod image_alias=worker
+time="2026-12-11T07:12:22Z" level=info msg="Processing results: applications=7 images_considered=12 images_skipped=1 images_updated=0 errors=0" controller=imageupdater
+```
+
+3. **Strict Environment Regex Isolation**:
+   - **Staging (`develop`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+(-.*)?$` (picks up `-rc.*` / `-preview` tags).
+   - **Production (`main`)**: `regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+$` (strictly GA SemVer without pre-release suffixes).
+
+---
+
+## 3. Canonical ArgoCD Application Annotations
+
+```yaml
+metadata:
+  annotations:
+    argocd-image-updater.argoproj.io/image-list: my-app=ghcr.io/example-org/web-app
+    argocd-image-updater.argoproj.io/my-app.update-strategy: newest-build
+    argocd-image-updater.argoproj.io/my-app.allow-tags: 'regexp:^v?[0-9]+\\.[0-9]+\\.[0-9]+$'
+    argocd-image-updater.argoproj.io/my-app.helm.image-name: image.repository
+    argocd-image-updater.argoproj.io/my-app.helm.image-tag: image.tag
+```
+
+### Key Takeaways
+1. **Never commit an unpushed tag** in `values.yaml`—let `argocd-image-updater` resolve verified tags from `GHCR`.
+2. **Avoid the deprecated `latest` strategy**; `newest-build` tracks build timestamps deterministically across pre-release and GA tags.
+3. **Never tag GA (`vX.Y.Z`) on `develop`**—always promote via merge commit (`--merge`) into `main` first.
+"""
+    },
+    "heterogeneous-k3s-arm64-amd64-placement-memory-governance": {
+        "title": "Mixed-Arch k3s Placement & Memory Governance",
+        "excerpt": "Unguarded DaemonSets and CNPG pods crash 3.8 GiB ARM64 nodes. Use capability nodeSelectors, soft nodeAffinity, and LimitRange across 36 namespaces.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["kubernetes", "tools"]
+        },
+        "markdown": """## 1. The Hidden Cost of Mixed-Architecture Homelab Clusters
+
+Adding a low-power ARM64 single-board computer (`edge-arm64`, 3.8 GiB RAM, microSD storage) to an x86_64 `k3s` cluster looks appealing on paper. In practice, Kubernetes schedules workloads without knowing that one node runs off a microSD card with less than 4 GiB of memory.
+
+Left unguarded, three failure modes appear immediately:
+- **Heavy DaemonSets & eBPF Collectors**: `virt-handler` (KubeVirt) and eBPF auto-instrumentation agents consume precious RAM or fail image/kernel checks on the constrained node.
+- **Database & Scan-Job Landings**: `CloudNativePG` init pods and `Trivy` vulnerability scan jobs land on the ARM64 node and either stall on slow microSD I/O or hit `OOMKilled`.
+- **Hard Hostname Pins Break Failover**: Pinning workloads with `kubernetes.io/hostname: worker-01` protects `edge-arm64`, but prevents pods from failing over to `worker-02` during maintenance.
+
+---
+
+## 2. Capability Guards + Soft Affinity + 36-Namespace LimitRange
+
+![Heterogeneous k3s Scheduling & Memory Governance Architecture](/_emdash/api/media/file/diag-heterogeneous-k3s-arm64-amd64-placement-memory-governance.png)
+
+We replaced ad-hoc hostname pins with a three-layer scheduling and memory governance model:
+
+| Control Layer | Mechanism | Applied To | Operational Effect |
+| :--- | :--- | :--- | :--- |
+| **1. Hard Architecture Guard** | `nodeSelector: { kubernetes.io/arch: amd64 }` | `CNPG` DBs, `KubeVirt` `virt-handler`, `Trivy` `scanJobs`, eBPF `OBI` | Completely isolates `edge-arm64` from heavy x86/DB/scan workloads |
+| **2. Soft Node Preference** | `preferredDuringSchedulingIgnoredDuringExecution` (`weight: 100`) | `Tempo`, `SearXNG`, `Registry`, `CrowdSec`, staging DBs | Keeps steady-state balance while preserving automatic failover |
+| **3. Baseline Memory Caps** | Namespace `LimitRange` defaults + explicit Helm/VM caps | All 36 namespaces + LLM (`4Gi`/`3.5Gi`), `Wazuh` (`2Gi`), `Keycloak` (`1536Mi`) | Prevents runaway containers from pushing `ctrl-01` into swap |
+
+Live node utilization after applying capability guards and `LimitRange` governance:
+
+```text
+$ kubectl get nodes -o wide
+NAME         STATUS   ROLES                       VERSION        OS-IMAGE                        KERNEL-VERSION
+ctrl-01      Ready    control-plane,etcd,master   v1.36.5+k3s1   Rocky Linux 10.3 (Red Quartz)   6.12.0-264.16.1.el10_3.x86_64 (amd64)
+worker-01    Ready    <none>                      v1.36.5+k3s1   Ubuntu 26.04.1 LTS              7.0.0-44-generic (amd64)
+worker-02    Ready    <none>                      v1.36.5+k3s1   Rocky Linux 10.3 (Red Quartz)   6.12.0-264.16.1.el10_3.x86_64 (amd64)
+edge-arm64   Ready    <none>                      v1.36.5+k3s1   Ubuntu 24.04.5 LTS              6.8.0-1068-raspi (arm64)
+
+$ kubectl top nodes
+NAME         CPU(cores)   CPU(%)   MEMORY(bytes)   MEMORY(%)
+ctrl-01      696m         2%       23473Mi         74%
+worker-01    7007m        87%      17990Mi         57%
+worker-02    923m         23%      3598Mi          63%
+edge-arm64   1184m        29%      1767Mi          46%
+```
+
+---
+
+## 3. Practical Guardrails for Mixed-Arch Clusters
+
+```yaml
+# Example: Hard arch capability guard + soft node preference
+affinity:
+  nodeAffinity:
+    requiredDuringSchedulingIgnoredDuringExecution:
+      nodeSelectorTerms:
+        - matchExpressions:
+            - key: kubernetes.io/arch
+              operator: In
+              values: ["amd64"]
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: In
+              values: ["worker-01"]
+```
+
+### Key Takeaways
+1. **Separate capability (`arch`) from preference (`hostname`)**: Use hard rules for hardware/architecture limits and soft weights for capacity balancing.
+2. **Exclude constrained edge nodes from DaemonSets and scan jobs**: Explicitly configure `nodeAffinity` on `Trivy` `scanJobs` and `KubeVirt` `customizeComponents` so microSD nodes stay lightweight.
+3. **Enforce `LimitRange` everywhere**: Default container requests/limits across all namespaces catch unconfigured sidecars before they cause node-wide memory pressure.
+"""
+    },
+    "stateless-cms-minio-s3-out-of-image-rasterized-media": {
+        "title": "Stateless SSR CMS with MinIO S3 & Sharp Media",
+        "excerpt": "Bundling images bloats Docker builds, while local PVCs pin pods. Rasterize SVGs out-of-image with Sharp and serve media from MinIO S3 statelessly.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["development", "infrastructure"],
+            "tag": ["kubernetes", "webdev", "tools"]
+        },
+        "markdown": """## 1. Two Anti-Patterns: Image-Bundled Assets and RWO Media PVCs
+
+When deploying an Astro SSR CMS (`EmDash`), it is tempting to drop diagrams and hero images into `public/images/` or store uploaded media on a `ReadWriteOnce` (`RWO`) PVC mounted at `/data/uploads`.
+
+Both approaches create friction:
+- **Bundling images in `public/`**: Every new article diagram bloats the Git repository and container image layers, coupling content assets to CI/CD image rebuilds.
+- **RWO PVC for uploads**: A single `1Gi` Longhorn `RWO` PVC forces the Deployment to `strategy: Recreate` and pins the pod to storage-capable nodes, blocking multi-replica scaling.
+
+---
+
+## 2. Out-of-Image Rasterization + MinIO S3 Pipeline
+
+![Stateless CMS Out-of-Image Rasterization and MinIO S3 Pipeline](/_emdash/api/media/file/diag-stateless-cms-minio-s3-out-of-image-rasterized-media.png)
+
+### 2.1 Why SVGs Must Be Rasterized for `/_emdash/api/media/file/`
+EmDash's built-in media proxy (`/_emdash/api/media/file/:key`) enforces strict XSS protection: only raster formats (`image/png`, `image/jpeg`, `image/webp`) are served with `Content-Disposition: inline`, whereas `image/svg+xml` is forced to `Content-Disposition: attachment` with a `sandbox` CSP.
+
+To keep crisp vector diagrams *without* baking them into the container image:
+1. Generate architecture SVGs and `1280x800` thumbnail covers inside a gitignored/dockerignored `uploads/svg-staging/` directory.
+2. Rasterize them at `144 DPI` (`~1920px` wide) using **Sharp** (`node scripts/rasterize_media.mjs`) into `uploads/generated/` with deterministic ULID-style keys and SHA-256 hashes.
+3. Sync the rasterized PNG/JPG files directly to **MinIO S3** (`s3://emdash-media`) and upsert metadata rows into PostgreSQL `media`.
+
+### 2.2 Switching EmDash to `s3()` + `persistence.enabled: false`
+In `astro.config.mjs`, selecting `s3()` at runtime via `EMDASH_STORAGE=s3` (backed by `@aws-sdk/client-s3` and `S3_ENDPOINT` / `S3_BUCKET` env vars) removes `/data` volume mounts completely:
+
+```js
+const storageEngine = (process.env['EMDASH_STORAGE'] ?? "local").toLowerCase();
+const emdashStorage =
+  storageEngine === "s3"
+    ? s3()
+    : local({ directory: "./uploads", baseUrl: "/_emdash/api/media/file" });
+```
+
+And in `src/middleware.ts`, exempting `/_emdash/api/media/file/` from `Cache-Control: private, no-store` allows CloudFront and browsers to respect `public, max-age=31536000, immutable`.
+
+---
+
+## 3. Operational Results
+
+1. **Zero Image Assets in Container Image**: `dist/client/` and `public/` contain zero article images or diagrams.
+2. **True Stateless Pods**: With `persistence.enabled: false` and `node.longhorn.io/manage` removed, the web Deployment schedules freely and supports rolling updates.
+3. **Immutable Edge Caching**: All thumbnails and diagrams serve `200 OK` with `Content-Disposition: inline` and `max-age=31536000, immutable` across both internal and CDN endpoints:
+
+```text
+$ curl -sI https://www.example.com/_emdash/api/media/file/thumb-homelab-k3s-audit-hardening-zero-downtime.jpg
+HTTP/2 200
+content-type: image/jpeg
+cache-control: public, max-age=31536000, immutable
+content-disposition: inline
+x-cache: Hit from cloudfront
+```
+"""
+    },
+    "cnpg-barman-cloud-plugin-migration-sequential-backups": {
+        "title": "CNPG Barman Cloud Plugin & Sequential Backups",
+        "excerpt": "Migrate 11 PostgreSQL clusters off deprecated barmanObjectStore to CNPG Barman Cloud Plugin v0.16.0 with zero downtime and sequential backup queues.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure"],
+            "tag": ["backup", "kubernetes"]
+        },
+        "markdown": """## 1. Moving Off Deprecated `barmanObjectStore`
+
+CloudNativePG (`CNPG`) deprecated its built-in `.spec.backup.barmanObjectStore` configuration in favor of the external **Barman Cloud Plugin** (`plugin-barman-cloud`, configured via `ObjectStore` CRDs).
+
+When managing 11 separate PostgreSQL clusters (staging and production databases across auth, blog, PKI, CTI, and observability apps), migrating requires two guarantees:
+1. **Zero Database Downtime**: Existing primaries must stay `Cluster in healthy state` while switching WAL archiving and scheduled backups to the plugin.
+2. **No Concurrent Backup I/O Storms**: Firing 11 base backups simultaneously on a homelab cluster saturates storage IOPS and WAN/S3 bandwidth.
+
+---
+
+## 2. Barman Cloud Plugin `v0.16.0` + Sequential Orchestrator
+
+![CNPG Barman Cloud Plugin v0.16.0 Migration and Sequential Backup Flow](/_emdash/api/media/file/diag-cnpg-barman-cloud-plugin-migration-sequential-backups.png)
+
+### 2.1 `ObjectStore` CRD per Namespace
+After deploying `plugin-barman-cloud:v0.16.0` into `cnpg-system` (guarded with `kubernetes.io/arch: amd64`), each database namespace defines an `ObjectStore` pointing to MinIO:
+
+```yaml
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: minio-store
+spec:
+  configuration:
+    destinationPath: "s3://cnpg-backup/app-prod/"
+    endpointURL: "http://minio.minio.svc.cluster.local:9000"
+    s3Credentials:
+      accessKeyId:
+        name: cnpg-backup-secret
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: cnpg-backup-secret
+        key: SECRET_ACCESS_KEY
+```
+
+The `Cluster` spec then swaps `barmanObjectStore` for `.spec.plugins`:
+
+```yaml
+plugins:
+  - name: barman-cloud.cloudnative-pg.io
+    isWALArchiver: true
+    parameters:
+      barmanObjectName: minio-store
+```
+
+### 2.2 `Concurrency: 1` Sequential Backup CronJob
+For weekly full base backups, a single orchestrator CronJob iterates through all 11 clusters **one at a time**, creating a `Backup` CR with `spec.method: plugin` and waiting for `phase == completed` before starting the next cluster:
+
+```text
+$ kubectl get objectstores.barmancloud.cnpg.io -A
+NAMESPACE         NAME          AGE
+app-prod          minio-store   40h
+app-stg           minio-store   40h
+blog-prod         minio-store   40h
+blog-stg          minio-store   40h
+keycloak          minio-store   40h
+pki               minio-store   40h
+... (11 namespaces total)
+
+$ kubectl get backups.postgresql.cnpg.io -A --sort-by=.metadata.creationTimestamp
+NAMESPACE    NAME                              CLUSTER       STATUS
+blog-prod    backup-blog-db-20261205-170458    blog-db       completed
+keycloak     backup-pg-keycloak-170831         pg-keycloak   completed
+pki          backup-pg-step-ca-170917          pg-step-ca    completed
+app-prod     backup-app-db-174620              app-db        completed
+```
+
+---
+
+## 3. Key Takeaways
+
+1. **Validate end-to-end on one staging cluster first**: Confirm a `method: plugin` `Backup` CR reaches `completed` and WAL segments appear in MinIO before rolling across all 11 clusters.
+2. **Guard plugin controllers with `arch: amd64`**: Prevent sidecar or plugin pods from landing on constrained ARM64 nodes during rollouts.
+3. **Keep `Concurrency: 1` for base backups**: Continuous WAL archiving handles daily RPO, while sequential weekly base backups protect cluster I/O stability.
+"""
+    },
+    "cilium-gateway-api-tailscale-envoy-kernel-rp-filter": {
+        "title": "Cilium Gateway API over Tailscale: Kernel Traps",
+        "excerpt": "Migrating k3s from Traefik to Cilium Gateway API over Tailscale: debugging SYN-RECV drops from src_valid_mark, rp_filter, fwmark 0x200, and ModSecurity.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["infrastructure", "security"],
+            "tag": ["kubernetes", "waf", "security"]
+        },
+        "markdown": """## 1. Executive Summary: Why We Walked Away from the Old Stack
+
+For a long time, our 4-node bare-metal k3s cluster carried an extra layer of accidental complexity: an outer Nginx + ModSecurity reverse proxy at the cloud edge, followed by a WireGuard/Tailscale mesh hop, followed by **Traefik v3** inside Kubernetes (`IngressRoute`, `Middleware`, `ServersTransport`), plus an unattached 6-Pod + 2 GiB **CrowdSec** deployment sitting in `simulation: true` mode without blocking a single request.
+
+On paper, having a dedicated in-cluster Ingress controller sounded standard. In practice, it meant:
+- **Duplicated routing & split security ownership**: Public path blocks (`!PathPrefix('/_emdash/admin')`, `block-admin` middleware) lived in Traefik CRDs while the outer Nginx proxy already inspected every public request.
+- **Vendor-locked CRDs & extra proxy hops**: Every new service required Traefik-specific `IngressRoute` and `ServersTransport` manifests, plus `kube-proxy` iptables DNAT chains in front of Traefik pods.
+- **Wasted memory on constrained hardware**: Running Traefik + 6 unused CrowdSec pods on a homelab cluster with 6–32 GiB nodes ate precious RAM for zero real security gain.
+
+We executed a 4-phase migration to **Cilium Gateway API** (`Gateway` / `HTTPRoute` / `BackendTLSPolicy` via `cilium-envoy` with `hostNetwork: true` and `kubeProxyReplacement: true`) while consolidating all public boundary blocking into **ModSecurity v3 `phase:1` rules (`900101–900105`)** on the outer gateway (`edge-gw-01`).
+
+```
+[Before]
+  CDN Edge ─▶ Outer Nginx/ModSec ─▶ Tailscale ─▶ Traefik (IngressRoute + block-admin) ─▶ Pods
+                                                     └─ + kube-proxy iptables + unused CrowdSec (6 Pods)
+
+[After]
+  CDN Edge ─▶ Outer Nginx/ModSec (phase:1 900101-900105) ─▶ Tailscale ─▶ Cilium Envoy (Gateway API) ─▶ Pods
+                                                                             └─ eBPF KPR + Native CNP
+```
+
+![Cilium Gateway API over Tailscale Kernel Packet Path](/_emdash/api/media/file/diag-cilium-gateway-api-tailscale-envoy-kernel-rp-filter.png)
+
+During live cutover, external Tailscale clients (`100.64.0.10` / `100.64.0.30`) hitting `100.64.0.20:443` (`node-cp-01`) stalled completely in `SYN-RECV`. Tracing the Linux kernel FIB lookup revealed **four subtle kernel and policy-routing traps** where Tailscale's `src_valid_mark=1` and routing table `52` collided with Cilium Envoy's transparent socket mark (`0x200`) and egress mark (`0x80a00`).
+
+---
+
+## 2. Before vs. After: What Exactly Changed
+
+| Layer | Before (Legacy Stack) | After (Unified Cilium Gateway API) |
+| :--- | :--- | :--- |
+| **In-Cluster L7 Routing** | Traefik v3 (`IngressRoute` / `Middleware` / `ServersTransport` CRDs) | Kubernetes-standard **Gateway API** (`Gateway` / `HTTPRoute` / `BackendTLSPolicy`) via `cilium-envoy` |
+| **Public Admin Isolation** | Split across Traefik `!PathPrefix` / `block-admin` & edge Nginx | **Unified at outer `edge-gw-01` ModSecurity v3 `phase:1`** (`900101–900105`) → `403` + SIEM `MODSEC_BLOCK` |
+| **Internal VPN Routes** | Same Traefik CRDs with brittle path-negation rules | Clean `HTTPRoute` manifests behind WireGuard/Headscale ACLs (zero external reachability) |
+| **Service Load Balancing** | Embedded `kube-proxy` (`KUBE-SERVICES` iptables chains) | **Cilium eBPF Kube-Proxy Replacement** (`kubeProxyReplacement: true`, `disable-kube-proxy: true`) |
+| **HTTPS Backend Verification** | Traefik `ServersTransport` (`insecureSkipVerify` workarounds) | Standard **`BackendTLSPolicy`** (`gateway.networking.k8s.io/v1`) with explicit CA `ConfigMap` |
+| **ACME Internal TLS** | `cert-manager` Ingress/Traefik solver | `cert-manager` `config.gatewayAPI.enabled: true` + `step-ca-issuer` `gatewayHTTPRoute` solver |
+| **Cluster WAF / IPS Sprawl** | Unattached CrowdSec (6 Pods + 2 GiB PVC, `simulation: true`) | Removed from cluster; outer-edge behavioral auto-BAN planned cleanly at the perimeter |
+| **Pod NetworkPolicy** | Hardcoded `app.kubernetes.io/name: traefik` pod selectors | Native Cilium `fromEntities: [ingress]` / `toEntities: [ingress, host, remote-node]` |
+
+---
+
+## 3. Why We Changed It: Single Responsibility per Layer
+
+The real breakthrough of this migration is not just swapping one proxy binary for another—it is **drawing crisp architectural boundaries** where every layer does exactly one job and owns it completely:
+
+1. **Perimeter Defense Belongs at the Perimeter**: By enforcing `900101–900105` in ModSecurity `phase:1` on `edge-gw-01`, malicious admin probes (`/_emdash/admin`, `/threat/admin`, `/threat/api/*`, non-GET methods, dot-segment traversals) are terminated **before they ever cross the WireGuard mesh** into the Kubernetes cluster. We avoid paying AWS WAFv2 per-rule fees while `modsec_audit.log` feeds directly into our Wazuh SIEM.
+2. **Closed Mesh Access Needs Zero Regex Gymnastics**: Internal endpoints (`*.example.internal`) are unreachable from the public internet thanks to Tailscale + Headscale ACLs. Stripping `!PathPrefix` hacks out of internal routes makes every `HTTPRoute` trivial to read, audit, and maintain.
+3. **Standard Kubernetes APIs Over Vendor Lock-In**: Moving from `traefik.io/v1alpha1` CRDs to `gateway.networking.k8s.io/v1` (`Gateway`, `HTTPRoute`, `BackendTLSPolicy`) means our routing manifests follow the upstream Kubernetes standard—implemented directly by our CNI (`cilium-envoy`) with zero extra controller pods.
+
+---
+
+## 4. Cilium Gateway API Architecture & Zero-Downtime Prep
+
+Before flipping traffic, we prepared four platform invariants:
+
+1. **Gateway API `v1.5.0` Experimental CRDs**: Cilium `v1.20.5` requires `tlsroutes` and `referencegrants v1`, so we applied `experimental-install.yaml` with `--server-side --force-conflicts`.
+2. **Pre-staged `CiliumNetworkPolicy` Rules**: Added `fromEntities: [ingress]` (and `toEntities: [ingress, host, remote-node]` for internal hairpinning) to all 17 CNPs *before* removing Traefik.
+3. **TLS Backend Verification (`BackendTLSPolicy`)**: Services speaking HTTPS internally (such as `siem-dashboard.siem.svc.cluster.local:5601`) use `BackendTLSPolicy` (`gateway.networking.k8s.io/v1`) referencing a CA `ConfigMap` instead of insecure skip-verify annotations.
+4. **`cert-manager` + `step-ca` ACME HTTP-01**: Enabled `config.gatewayAPI.enabled: true` in `cert-manager` and switched `ClusterIssuer/step-ca-issuer` to the `gatewayHTTPRoute` solver targeting `gateway-system/lab-gateway`.
+
+---
+
+## 5. Deep-Dive: The 4 Linux Kernel & Policy-Routing Traps
+
+### Trap 1: Local Pod Return Traffic `503` (`lxc*.accept_local = 0`)
+When `kubeProxyReplacement: true` and `bpf.hostLegacyRouting: true` are active, `CILIUM_PRE_mangle` matches `-m socket --transparent` and stamps packets with `MARK 0x200`:
+
+```
+-A CILIUM_PRE_mangle ! -o lo -m socket --transparent -m mark ! --mark 0xe00/0xf00 \
+  -m mark ! --mark 0x800/0xf00 -j MARK --set-xmark 0x200/0xffffffff
+```
+
+Linux `ip rule 9` routes `fwmark 0x200/0xf00` to `table 2004` (`local default dev lo`). When a local pod's `lxc*` veth interface sent `SYN, ACK` back to Envoy, `net.ipv4.conf.lxc*.accept_local = 0` caused the kernel to drop it as a martian packet, returning HTTP `503` from Envoy.
+
+**Fix**: Set `net.ipv4.conf.all.accept_local = 1` and `net.ipv4.conf.default.accept_local = 1` (plus existing interfaces).
+
+### Trap 2: External Tailscale `SYN-RECV` Hang (`src_valid_mark=1` + `tailscale0.rp_filter=1`)
+Even after setting `accept_local = 1` on every interface—including `tailscale0`—external requests from `edge-gw-01` (`100.64.0.10`) or `workstation` (`100.64.0.30`) to `100.64.0.20:443` still hung in `SYN-RECV`:
+
+```bash
+$ ss -tnp state syn-recv
+Recv-Q Send-Q Local Address:Port Peer Address:Port
+0      0         100.64.0.20:443  100.64.0.10:51422   # edge-gw-01
+0      0         100.64.0.20:443  100.64.0.30:44270   # workstation
+
+$ ip route get 100.64.0.20 from 100.64.0.10 iif tailscale0 mark 0x200
+RTNETLINK answers: Invalid argument
+```
+
+Why did `ip route get` return `EINVAL` when `accept_local` was already `1`? Inspecting `sysctl` revealed the exact interaction:
+
+```ini
+net.ipv4.conf.all.src_valid_mark = 1      # Set by Tailscale
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 1
+net.ipv4.conf.tailscale0.rp_filter = 1    # Inherited from default!
+```
+
+1. Client sends `SYN` over `tailscale0` → no transparent socket exists yet → reaches `cilium-envoy` → Envoy replies `SYN-ACK`.
+2. Client sends `ACK` + `GET /` over `tailscale0` → `SYN-RECV` transparent socket now exists → `CILIUM_PRE_mangle` marks the `ACK` with `MARK 0x200`.
+3. Because Tailscale enables `net.ipv4.conf.all.src_valid_mark = 1`, Linux `__fib_validate_source()` includes `skb->mark` (`0x200`) in the reverse-path lookup.
+4. That lookup hits `ip rule 9` → `table 2004 (local default dev lo)`. Strict `tailscale0.rp_filter = 1` checks `dev lo != tailscale0` and rejects the `ACK` with `-EXDEV` (`Invalid argument`).
+5. Cilium automatically sets `rp_filter = 0` on `cilium_*` and `lxc*` interfaces (which is why local pod traffic started working after Trap 1), but it never touches `tailscale0`.
+
+**Fix**: Because Linux computes `IN_DEV_RPFILTER = max(all.rp_filter, iface.rp_filter)`, **`net.ipv4.conf.all.rp_filter` MUST stay `0`** (preserving `0` on `cilium_*`/`lxc*`), while `default` and `tailscale0` use Loose RPF (`2`):
+
+```ini
+# /etc/sysctl.d/99-cilium-gateway-accept-local.conf
+net.ipv4.conf.all.accept_local = 1
+net.ipv4.conf.default.accept_local = 1
+net.ipv4.conf.all.rp_filter = 0
+net.ipv4.conf.default.rp_filter = 2
+```
+
+Because `tailscale0` can be recreated after `systemd-sysctl` runs at boot, our systemd helper (`cilium-tailscale-vxlan-rule.sh`) also enforces `tailscale0/accept_local = 1` and `tailscale0/rp_filter = 2` on startup/restart.
+
+Immediately after `sysctl -w net.ipv4.conf.tailscale0.rp_filter=2`, the kernel route lookup succeeded:
+
+```bash
+$ ip route get 100.64.0.20 from 100.64.0.10 iif tailscale0 mark 0x200
+local 100.64.0.20 from 100.64.0.10 dev lo table 2004 mark 0x200
+    cache <local> iif tailscale0
+```
+
+### Trap 3: Envoy Egress (`fwmark 0x80a00`) Hijacked by Tailscale `ip rule 5210`
+Cilium Envoy (`hostNetwork: true`) stamps outbound replies with `0x800/0xc00` (`0x00080a00`). Bit `0x80000` collides with Tailscale's policy rule `5210: from all fwmark 0x80000/0xff0000 lookup main`, routing CGNAT (`100.64.0.0/10`) replies out the physical NIC (`enp1s0`) instead of `tailscale0`.
+
+**Fix**: Add `ip rule 5201` alongside our existing VXLAN `ip rule 5200`:
+
+```bash
+ip -4 rule add to 100.64.0.0/10 ipproto udp dport 8472 lookup 52 priority 5200
+ip -4 rule add to 100.64.0.0/10 fwmark 0x800/0xc00 lookup 52 priority 5201
+```
+
+### Trap 4: Zombie `KUBE-*` iptables Chains After `--disable-kube-proxy`
+Even after disabling embedded `kube-proxy` and enabling Cilium `kubeProxyReplacement: true`, stale `KUBE-SERVICES` chains in `iptables-nat` continued DNATing `100.64.0.20:80/443` to the scaled-down Traefik pod IP. Flushing and deleting legacy `KUBE-*` chains on all 4 nodes immediately cleared the phantom DNAT (`iptables-save -t nat | grep -c '^:KUBE-'` → `0`).
+
+---
+
+## 6. Why This Architecture Feels So Good in Production
+
+Once the four kernel traps were solved and codified in Ansible (`/etc/sysctl.d/99-cilium-gateway-accept-local.conf` + `cilium-tailscale-vxlan-rule.service`), the operational payoff was immediate:
+
+- **Fewer moving parts, lower footprint**: Retiring Traefik, `kube-proxy` iptables chains, and 6 idle CrowdSec pods eliminated an entire layer of controllers, PVCs, and duplicate CRDs without sacrificing a single capability.
+- **Crystal-clear security & observability**: Public `403` policy lives in one place (`edge-gw-01` ModSecurity → Wazuh `MODSEC_BLOCK`), pod-level L3/L4/L7 enforcement lives in Cilium eBPF + Hubble (`fromEntities: [ingress]`), and internal certificate issuance works natively via `gatewayHTTPRoute` in **22 seconds**.
+- **Deterministic, repeatable IaC**: Every kernel requirement (`accept_local=1`, `all.rp_filter=0`, `tailscale0.rp_filter=2`, `ip rule 5200/5201`) is declaratively enforced across all nodes, surviving reboots and Tailscale interface restarts alike.
+
+---
+
+## 7. Verification & GitOps Coexistence
+
+After uninstalling the `traefik` controller Helm release—while intentionally keeping `traefik-crds` (0 CPU/RAM) so ArgoCD charts that still render `IngressRoute` CRDs remain `Synced / Healthy`—every check passed:
+
+- **Public Web Security Gate (`--env prod --via-public`)**: `4 profiles, 31 checks, 0 failures` (confirming `403` blocks on `/_emdash/admin`, `/threat/admin`, `/threat/api/*`, non-GET methods, and dot-segment bypasses at `edge-gw-01` ModSecurity).
+- **Staging Web Security Gate (`--env stg`)**: `3 profiles, 18 checks, 0 failures` (strict CSP, nonce rotation, security headers, XSS checks).
+- **ACME HTTP-01 via `lab-gateway`**: Test certificate issued by `step-ca-issuer` in **22 seconds** (`READY: True`).
+- **All `CiliumNetworkPolicy` objects**: `VALID: True` across all namespaces with zero `app.kubernetes.io/name: traefik` selectors remaining.
 """
     }
 }
