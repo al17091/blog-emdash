@@ -1763,18 +1763,25 @@ For weekly full base backups, a single orchestrator CronJob iterates through all
             "category": ["infrastructure", "security"],
             "tag": ["kubernetes", "waf", "security"]
         },
-        "markdown": """## 1. Executive Summary: Retiring Traefik and Consolidating the Edge
+        "markdown": """## 1. Executive Summary: Why We Walked Away from the Old Stack
 
-Running two separate L7 proxies on a compact 4-node bare-metal k3s cluster—an outer Nginx + ModSecurity reverse proxy at the cloud edge and Traefik v3 inside the cluster—created duplicated routing rules, extra memory overhead, and split security policy ownership. Even worse, an unattached in-cluster CrowdSec deployment (6 Pods + 2 GiB PVC) sat in `simulation: true` mode consuming cluster resources without blocking a single request.
+For a long time, our 4-node bare-metal k3s cluster carried an extra layer of accidental complexity: an outer Nginx + ModSecurity reverse proxy at the cloud edge, followed by a WireGuard/Tailscale mesh hop, followed by **Traefik v3** inside Kubernetes (`IngressRoute`, `Middleware`, `ServersTransport`), plus an unattached 6-Pod + 2 GiB **CrowdSec** deployment sitting in `simulation: true` mode without blocking a single request.
 
-We executed a 4-phase migration to **Cilium Gateway API** (`Gateway` / `HTTPRoute` / `BackendTLSPolicy` via `cilium-envoy` with `hostNetwork: true` and `kubeProxyReplacement: true`) while consolidating all public admin/method blocking into **ModSecurity v3 `phase:1` rules (`900101–900105`)** on the outer gateway (`edge-gw-01`).
+On paper, having a dedicated in-cluster Ingress controller sounded standard. In practice, it meant:
+- **Duplicated routing & split security ownership**: Public path blocks (`!PathPrefix('/_emdash/admin')`, `block-admin` middleware) lived in Traefik CRDs while the outer Nginx proxy already inspected every public request.
+- **Vendor-locked CRDs & extra proxy hops**: Every new service required Traefik-specific `IngressRoute` and `ServersTransport` manifests, plus `kube-proxy` iptables DNAT chains in front of Traefik pods.
+- **Wasted memory on constrained hardware**: Running Traefik + 6 unused CrowdSec pods on a homelab cluster with 6–32 GiB nodes ate precious RAM for zero real security gain.
+
+We executed a 4-phase migration to **Cilium Gateway API** (`Gateway` / `HTTPRoute` / `BackendTLSPolicy` via `cilium-envoy` with `hostNetwork: true` and `kubeProxyReplacement: true`) while consolidating all public boundary blocking into **ModSecurity v3 `phase:1` rules (`900101–900105`)** on the outer gateway (`edge-gw-01`).
 
 ```
 [Before]
   CDN Edge ─▶ Outer Nginx/ModSec ─▶ Tailscale ─▶ Traefik (IngressRoute + block-admin) ─▶ Pods
+                                                     └─ + kube-proxy iptables + unused CrowdSec (6 Pods)
 
 [After]
   CDN Edge ─▶ Outer Nginx/ModSec (phase:1 900101-900105) ─▶ Tailscale ─▶ Cilium Envoy (Gateway API) ─▶ Pods
+                                                                             └─ eBPF KPR + Native CNP
 ```
 
 ![Cilium Gateway API over Tailscale Kernel Packet Path](/_emdash/api/media/file/diag-cilium-gateway-api-tailscale-envoy-kernel-rp-filter.png)
@@ -1783,20 +1790,32 @@ During live cutover, external Tailscale clients (`100.64.0.10` / `100.64.0.30`) 
 
 ---
 
-## 2. Boundary Consolidation: Outer ModSecurity `phase:1` vs. Cluster Routing
+## 2. Before vs. After: What Exactly Changed
 
-Rather than duplicating `!PathPrefix('/_emdash/admin')` or `block-admin` middleware inside every cluster route—or paying per-rule AWS WAFv2 charges—we enforced public boundary isolation at the outer reverse proxy (`edge-gw-01`) in ModSecurity `phase:1` (request headers):
-
-- **`900101`**: Block `/_emdash/admin` and `/threat/admin` on public hostnames (`403`).
-- **`900102`**: Block `/threat/api/(auth|config|pipeline)` on public hostnames (`403`).
-- **`900103`**: Restrict `/threat` on public hostnames to `GET|HEAD|OPTIONS` (`403` for `POST/PUT/PATCH/DELETE`).
-- **`900104–900105`**: Protect `/.well-known` and normalize dot-segment traversal (`..%2f`, `%2e%2e/`).
-
-Because `modsec_audit.log` ships directly to our Wazuh SIEM, every public `403` automatically generates a structured `MODSEC_BLOCK` alert without maintaining a second WAF engine inside Kubernetes. Meanwhile, internal VPN hostnames (`*.example.internal` over Tailscale + Headscale ACLs) have zero external reachability and use clean, standard `HTTPRoute` manifests.
+| Layer | Before (Legacy Stack) | After (Unified Cilium Gateway API) |
+| :--- | :--- | :--- |
+| **In-Cluster L7 Routing** | Traefik v3 (`IngressRoute` / `Middleware` / `ServersTransport` CRDs) | Kubernetes-standard **Gateway API** (`Gateway` / `HTTPRoute` / `BackendTLSPolicy`) via `cilium-envoy` |
+| **Public Admin Isolation** | Split across Traefik `!PathPrefix` / `block-admin` & edge Nginx | **Unified at outer `edge-gw-01` ModSecurity v3 `phase:1`** (`900101–900105`) → `403` + SIEM `MODSEC_BLOCK` |
+| **Internal VPN Routes** | Same Traefik CRDs with brittle path-negation rules | Clean `HTTPRoute` manifests behind WireGuard/Headscale ACLs (zero external reachability) |
+| **Service Load Balancing** | Embedded `kube-proxy` (`KUBE-SERVICES` iptables chains) | **Cilium eBPF Kube-Proxy Replacement** (`kubeProxyReplacement: true`, `disable-kube-proxy: true`) |
+| **HTTPS Backend Verification** | Traefik `ServersTransport` (`insecureSkipVerify` workarounds) | Standard **`BackendTLSPolicy`** (`gateway.networking.k8s.io/v1`) with explicit CA `ConfigMap` |
+| **ACME Internal TLS** | `cert-manager` Ingress/Traefik solver | `cert-manager` `config.gatewayAPI.enabled: true` + `step-ca-issuer` `gatewayHTTPRoute` solver |
+| **Cluster WAF / IPS Sprawl** | Unattached CrowdSec (6 Pods + 2 GiB PVC, `simulation: true`) | Removed from cluster; outer-edge behavioral auto-BAN planned cleanly at the perimeter |
+| **Pod NetworkPolicy** | Hardcoded `app.kubernetes.io/name: traefik` pod selectors | Native Cilium `fromEntities: [ingress]` / `toEntities: [ingress, host, remote-node]` |
 
 ---
 
-## 3. Cilium Gateway API Architecture & Zero-Downtime Prep
+## 3. Why We Changed It: Single Responsibility per Layer
+
+The real breakthrough of this migration is not just swapping one proxy binary for another—it is **drawing crisp architectural boundaries** where every layer does exactly one job and owns it completely:
+
+1. **Perimeter Defense Belongs at the Perimeter**: By enforcing `900101–900105` in ModSecurity `phase:1` on `edge-gw-01`, malicious admin probes (`/_emdash/admin`, `/threat/admin`, `/threat/api/*`, non-GET methods, dot-segment traversals) are terminated **before they ever cross the WireGuard mesh** into the Kubernetes cluster. We avoid paying AWS WAFv2 per-rule fees while `modsec_audit.log` feeds directly into our Wazuh SIEM.
+2. **Closed Mesh Access Needs Zero Regex Gymnastics**: Internal endpoints (`*.example.internal`) are unreachable from the public internet thanks to Tailscale + Headscale ACLs. Stripping `!PathPrefix` hacks out of internal routes makes every `HTTPRoute` trivial to read, audit, and maintain.
+3. **Standard Kubernetes APIs Over Vendor Lock-In**: Moving from `traefik.io/v1alpha1` CRDs to `gateway.networking.k8s.io/v1` (`Gateway`, `HTTPRoute`, `BackendTLSPolicy`) means our routing manifests follow the upstream Kubernetes standard—implemented directly by our CNI (`cilium-envoy`) with zero extra controller pods.
+
+---
+
+## 4. Cilium Gateway API Architecture & Zero-Downtime Prep
 
 Before flipping traffic, we prepared four platform invariants:
 
@@ -1807,7 +1826,7 @@ Before flipping traffic, we prepared four platform invariants:
 
 ---
 
-## 4. Deep-Dive: The 4 Linux Kernel & Policy-Routing Traps
+## 5. Deep-Dive: The 4 Linux Kernel & Policy-Routing Traps
 
 ### Trap 1: Local Pod Return Traffic `503` (`lxc*.accept_local = 0`)
 When `kubeProxyReplacement: true` and `bpf.hostLegacyRouting: true` are active, `CILIUM_PRE_mangle` matches `-m socket --transparent` and stamps packets with `MARK 0x200`:
@@ -1881,7 +1900,17 @@ Even after disabling embedded `kube-proxy` and enabling Cilium `kubeProxyReplace
 
 ---
 
-## 5. Verification & GitOps Coexistence
+## 6. Why This Architecture Feels So Good in Production
+
+Once the four kernel traps were solved and codified in Ansible (`/etc/sysctl.d/99-cilium-gateway-accept-local.conf` + `cilium-tailscale-vxlan-rule.service`), the operational payoff was immediate:
+
+- **Fewer moving parts, lower footprint**: Retiring Traefik, `kube-proxy` iptables chains, and 6 idle CrowdSec pods eliminated an entire layer of controllers, PVCs, and duplicate CRDs without sacrificing a single capability.
+- **Crystal-clear security & observability**: Public `403` policy lives in one place (`edge-gw-01` ModSecurity → Wazuh `MODSEC_BLOCK`), pod-level L3/L4/L7 enforcement lives in Cilium eBPF + Hubble (`fromEntities: [ingress]`), and internal certificate issuance works natively via `gatewayHTTPRoute` in **22 seconds**.
+- **Deterministic, repeatable IaC**: Every kernel requirement (`accept_local=1`, `all.rp_filter=0`, `tailscale0.rp_filter=2`, `ip rule 5200/5201`) is declaratively enforced across all nodes, surviving reboots and Tailscale interface restarts alike.
+
+---
+
+## 7. Verification & GitOps Coexistence
 
 After uninstalling the `traefik` controller Helm release—while intentionally keeping `traefik-crds` (0 CPU/RAM) so ArgoCD charts that still render `IngressRoute` CRDs remain `Synced / Healthy`—every check passed:
 
