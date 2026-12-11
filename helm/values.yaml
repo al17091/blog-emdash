@@ -26,3 +26,6 @@ storage:
     bucket: emdash-media
     region: us-east-1
     secretName: emdash-s3-secret
+
+analytics:
+  umamiWebsiteId: ""

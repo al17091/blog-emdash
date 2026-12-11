@@ -84,6 +84,7 @@ const forwardedHost = Astro.request.headers.get("x-forwarded-host") || Astro.url
 const adminHostPattern = import.meta.env.ADMIN_HOST_PATTERN || "internal|local|localhost|127.0.0.1";
 const showEditButton = new RegExp(adminHostPattern).test(forwardedHost);
 const isPublicHost = !showEditButton;
+const umamiWebsiteId = process.env.UMAMI_WEBSITE_ID?.trim() || "";
 ---
 
 <!doctype html>
@@ -99,6 +100,9 @@ const isPublicHost = !showEditButton;
       <style is:inline>
         #emdash-toolbar { display: none !important; }
       </style>
+    )}
+    {isPublicHost && umamiWebsiteId && (
+      <script defer src="/_m/s.js" data-website-id={umamiWebsiteId}></script>
     )}
     <script is:inline>
       // Apply theme immediately to prevent flash
