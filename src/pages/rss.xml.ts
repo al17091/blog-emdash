@@ -1,11 +1,12 @@
 import type { APIRoute } from "astro";
 import { getEmDashCollection, getSiteSettings } from "emdash";
 
-import { resolveBlogSiteIdentity } from "../utils/site-identity";
+import { resolveBlogSiteIdentity, resolvePublicSiteUrl } from "../utils/site-identity";
 
-export const GET: APIRoute = async ({ site, url }) => {
-	const siteUrl = site?.toString() || url.origin;
-	const { siteTitle, siteTagline } = resolveBlogSiteIdentity(await getSiteSettings());
+export const GET: APIRoute = async ({ request, url }) => {
+	const siteSettings = await getSiteSettings();
+	const siteUrl = resolvePublicSiteUrl(siteSettings, request, url);
+	const { siteTitle, siteTagline } = resolveBlogSiteIdentity(siteSettings);
 
 	const { entries: posts } = await getEmDashCollection("posts", {
 		orderBy: { published_at: "desc" },

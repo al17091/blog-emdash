@@ -9,7 +9,7 @@ import {
 import { createPublicPageContext } from "emdash/page";
 import LiveSearch from "emdash/ui/search";
 import { Font } from "astro:assets";
-import { resolveBlogSiteIdentity } from "../utils/site-identity";
+import { resolveBlogSiteIdentity, resolvePublicSiteUrl } from "../utils/site-identity";
 import "../styles/theme.css";
 
 interface Props {
@@ -40,9 +40,12 @@ const {
   author,
   content,
 } = Astro.props;
-const { siteTitle, siteTagline, siteLogo } = resolveBlogSiteIdentity(
-  await getSiteSettings(),
-);
+const siteSettings = await getSiteSettings();
+const { siteTitle, siteTagline, siteLogo } = resolveBlogSiteIdentity(siteSettings);
+const publicSiteUrl = resolvePublicSiteUrl(siteSettings, Astro.request, Astro.url);
+const isNoIndex = Boolean(robots && robots.toLowerCase().includes("noindex"));
+const resolvedCanonical =
+  canonical ?? (isNoIndex ? null : `${publicSiteUrl}${Astro.url.pathname}`);
 // If title already includes site title (from getSeoMeta), use as-is
 const fullTitle = title.includes(siteTitle) ? title : `${title} — ${siteTitle}`;
 
@@ -66,12 +69,13 @@ const pageCtx = createPublicPageContext({
   title: fullTitle,
   pageTitle: pageTitle ?? title,
   description,
-  canonical,
+  canonical: resolvedCanonical,
   image,
   content,
   seo: { ogImage: image, robots },
   articleMeta: { publishedTime, modifiedTime, author },
   siteName: siteTitle,
+  siteUrl: publicSiteUrl,
 });
 
 // Check if user is logged in (for showing admin link)
@@ -95,6 +99,7 @@ const umamiWebsiteId = process.env.UMAMI_WEBSITE_ID?.trim() || "";
     <Font cssVariable="--font-sans" preload />
     <Font cssVariable="--font-mono" />
     <title>{fullTitle}</title>
+    <link rel="alternate" type="application/rss+xml" title={siteTitle} href="/rss.xml" />
     <EmDashHead page={pageCtx} />
     {isPublicHost && (
       <style is:inline>
