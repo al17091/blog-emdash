@@ -1960,6 +1960,104 @@ docs(skills): record Cilium Gateway API + Tailscale datapath invariants
 2. **Give AI agents a distinct, revocable SSH identity**: If a container key ever needs rotation, you revoke one dedicated key without touching human credentials.
 3. **Preserve branch protection**: Even with an authenticated container key, enforce PR-only promotion (`develop -> main` via `--merge`) so automation can never bypass CI gates.
 """
+    },
+    "nemesiis-cve-2026-142748-internal-iis-lateral-movement": {
+        "title": "NemesIIS: Why Internal IIS Is the Real Threat",
+        "excerpt": "NemesIIS (CVE-2026-142748) hits classic ASP.NET on IIS. Direct exploits hit neglected hosts, while lateral movement to internal IIS is the real threat.",
+        "taxonomies": {
+            "theme": ["engineering"],
+            "category": ["security", "infrastructure"],
+            "tag": ["security", "waf", "architecture"]
+        },
+        "markdown": """## 1. Overview: NemesIIS (CVE-2026-142748) in Context
+
+**NemesIIS** (**CVE-2026-142748**, CVSS **9.8**) is a critical pre-authentication remote code execution (RCE) vulnerability in **classic ASP.NET** running on Microsoft .NET Framework (`3.5`, `4.6.2`–`4.7.2`, `4.8`, `4.8.1`) under **Internet Information Services (IIS)** across Windows Server `2016` through `2025` (as well as Windows 10/11). Modern **ASP.NET Core / .NET 5+** workloads are **not affected**.
+
+Technically, it is a logic-based code-injection flaw in the ASP.NET runtime compilation path: a single crafted HTTP request containing specific characters in the URL path can trick the runtime into compiling and executing arbitrary code on the server, enabling attackers to drop web shells or exfiltrate `machineKey` secrets.
+
+Whenever a critical IIS RCE appears, headlines naturally focus on internet-facing IIS servers getting popped with a single HTTP request. Yet from an infrastructure architecture perspective, that framing misses two more important questions:
+
+1. **Why would anyone expose IIS directly to the public internet in the first place?**
+2. **If well-maintained environments rarely expose IIS directly, where does the real operational danger lie?**
+
+---
+
+## 2. Why Put IIS on a Global IP? (Engineering Reality vs. Legacy Debt)
+
+From a pure engineering standpoint, putting IIS directly on a public IP makes almost no sense today:
+
+- **Modern .NET Runs on Linux**: Cross-platform .NET runs natively on Linux containers behind standard reverse proxies (`Nginx`, `Envoy`, `Caddy`). Paying Windows Server licensing fees just to terminate public HTTP traffic on IIS is rarely justifiable for greenfield web services.
+- **Reverse Proxy + WAF Is Baseline**: Even when a legacy `.NET Framework` application genuinely requires Windows/IIS, the standard topology places a hardened Linux reverse proxy and WAF at the edge—never IIS listening directly on `0.0.0.0/0` ports `80/443`.
+
+So why do internet-exposed IIS instances still show up in external attack-surface scans? Almost always due to **human and legacy organizational factors**, not technical merit:
+
+| Factor | How It Leaves IIS Exposed |
+| :--- | :--- |
+| **Windows Integrated Auth (NTLM/Kerberos)** | Legacy intranet apps rely on NTLM/Kerberos pass-through semantics that break or behave inconsistently behind L7 reverse proxies, leading teams to expose IIS directly. |
+| **Organizational Inertia** | Teams unfamiliar with Linux operations default to Windows GUI administration and vendor-supported stacks for perceived accountability. |
+| **Operational Misconfiguration** | Firewall rules, NAT port forwards, or cloud security groups are left open to `0.0.0.0/0` by mistake—or an emergency troubleshooting rule is never reverted. |
+
+In short, a properly engineered environment does not intentionally place raw IIS on the public internet unless an operational mistake occurs.
+
+---
+
+## 3. Direct Internet Exploitation Hits Neglected Hosts
+
+When active exploitation of NemesIIS occurs from the public internet, the victims are overwhelmingly **abandoned or End-of-Support (EOS) environments**—legacy Windows Server instances (such as long-expired `2012 R2` fossils) left unpatched, unmonitored, and unprotected by any upstream WAF.
+
+In contrast, a reasonably maintained stack rarely falls to opportunistic internet scanning alone:
+
+- **Current, patched Windows Server**: Microsoft issued security updates for supported releases (`2016`–`2025`).
+- **Upstream WAF / Reverse Proxy**: Path-normalization and inspection rules at the edge catch malformed request paths before they reach the backend.
+- **Private / Zero-Trust Access**: Internal web apps are placed behind VPN or Zero-Trust mesh ACLs rather than public DNS.
+
+> **Key Observation**: Direct internet "one-shot" RCE is primarily a symptom of **patch abandonment or accidental exposure**, not an unavoidable fate of modern architectures.
+
+---
+
+## 4. The Real Threat: Lateral Movement to Internal IIS
+
+The far more dangerous scenario is **not** a public IIS server—it is **an internal IIS server sitting behind a hardened perimeter**.
+
+![NemesIIS Lateral Movement Behind the Perimeter](/_emdash/api/media/file/diag-nemesiis-cve-2026-142748-internal-iis-lateral-movement.png)
+
+```text
+Scenario A: Two-Stage Pivot via Edge Proxy
+  [Attacker] ──(separate flaw)──▶ [Linux Reverse Proxy] ──(trusted internal HTTP)──▶ [Backend IIS (NemesIIS)]
+
+Scenario B: Malware Lateral-Movement Module
+  [Infected Workstation] ──(internal LAN scan)──▶ [Intranet IIS (2016-2025, unpatched)] ──▶ [AD Compromise]
+```
+
+### 4.1 Two-Stage Pivot Behind a Linux Frontend
+Even if your public edge is a hardened Linux reverse proxy, compromising that frontend (or any DMZ workload) via an unrelated vulnerability gives the attacker **direct reachability along legitimate internal HTTP routes** to the backend IIS instance. Edge WAF rules are bypassed once traffic originates from inside the trusted proxy tier.
+
+### 4.2 Latest Windows Server Versions Are Still Vulnerable
+Unlike legacy-only bugs, NemesIIS affects **Windows Server 2022 and 2025** whenever classic ASP.NET on .NET Framework is enabled. Because internal IIS servers are "not exposed to the internet," teams routinely defer their patch windows—leaving high-value, domain-joined servers wide open inside the LAN.
+
+### 4.3 Malware Lateral-Movement Modules
+The worst-case scenario does not even start at IIS:
+
+1. An employee endpoint is compromised via phishing or an unpatched client tool.
+2. Post-exploitation tooling or a wormable malware module scans internal `10.0.0.0/8` or `192.168.0.0/16` subnets for HTTP/HTTPS services.
+3. Upon detecting IIS with classic ASP.NET, the module fires the **NemesIIS** single-request exploit over ordinary internal LAN traffic.
+4. Because internal IIS hosts often run domain-joined with broad Active Directory (`AD`) trust or over-privileged service accounts, a single internal RCE can escalate into **domain-wide compromise in minutes**.
+
+---
+
+## 5. Defensive Takeaways
+
+Securing against NemesIIS—and similar framework-level RCEs—requires treating **internal reachability** with the same rigor as public exposure:
+
+1. **Never Expose Raw IIS to `0.0.0.0/0`**: Keep IIS behind an upstream WAF/reverse proxy or restrict access to authenticated VPN / Zero-Trust mesh paths. Audit cloud security groups and NAT rules regularly for accidental exposure.
+2. **Apply Internet-Facing Patch SLAs to Internal IIS**: Do not deprioritize patches for intranet ASP.NET servers. If an internal host runs Windows Server `2016`–`2025` with classic ASP.NET enabled, patch it on the same emergency cadence as public nodes.
+3. **Micro-Segment East-West HTTP Traffic**: Restrict which subnets and hosts can reach internal IIS ports (`80`/`443`). Employee workstations should not have unrestricted L4 access to backend application tiers that are meant to be reached only via a reverse proxy.
+4. **Minimize AD Blast Radius**: Isolate IIS application pools and service accounts using least-privilege principles and AD tiering so an IIS compromise cannot trivially pivot into Domain Admin credentials.
+
+---
+
+> *"Surely you aren't still running a fossil like Windows Server 2012 R2 in production... right?"*
+"""
     }
 }
 

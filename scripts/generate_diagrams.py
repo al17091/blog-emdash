@@ -962,6 +962,32 @@ def build_all():
         ])
     )
 
+    files["nemesiis-cve-2026-142748-internal-iis-lateral-movement.svg"] = flow_diagram(
+        "NemesIIS (CVE-2026-142748): Lateral Movement Behind the Perimeter",
+        "Why internal classic ASP.NET / IIS servers (Windows Server 2016-2025) become the real pivot to AD",
+        [
+            {"title": "1. Entry Vector", "badge": "FOOTHOLD", "color": C_AMBER, "arrow_label": "Pivot", "lines": [
+                "• Infected endpoint in LAN",
+                "• Or compromised Linux edge",
+                "• Bypasses external WAF",
+                "• Scans internal 80/443",
+            ]},
+            {"title": "2. Internal IIS", "badge": "CVE", "color": C_RED, "marker": "arr-red", "arrow_color": C_RED, "arrow_label": "RCE", "lines": [
+                "• Win Server 2016-2025",
+                "• Classic ASP.NET enabled",
+                "• Patch deferred (internal)",
+                "• Single-request RCE (9.8)",
+            ]},
+            {"title": "3. Domain Blast", "badge": "AD", "color": C_INDIGO, "marker": "arr-indigo", "arrow_color": C_INDIGO, "arrow_label": "Mitigate", "lines": [
+                "• Domain-joined IIS host",
+                "• Steals machineKey / creds",
+                "• Fast AD lateral spread",
+                "• Fix: Patch + L4 segment",
+            ]},
+        ],
+        footer="Defense: Same emergency patch SLA for internal IIS + East-West HTTP micro-segmentation"
+    )
+
     thumbs = {
         "traefik-v3-coraza-wasm-segv-troubleshooting": thumbnail_svg(
             "Security / WAF",
@@ -1165,6 +1191,13 @@ def build_all():
             "Debugging SYN-RECV drops, src_valid_mark, rp_filter, and fwmark 0x200",
             ["cilium", "gateway-api", "tailscale"],
             C_CYAN, "mesh"
+        ),
+        "nemesiis-cve-2026-142748-internal-iis-lateral-movement": thumbnail_svg(
+            "Security / Architecture",
+            ["NemesIIS: Why", "Internal IIS Is", "the Real Threat"],
+            "CVE-2026-142748 lateral movement behind the perimeter to Active Directory",
+            ["nemesiis", "iis", "lateral-movement"],
+            C_AMBER, "shield"
         ),
     }
 
